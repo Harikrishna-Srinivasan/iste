@@ -384,8 +384,8 @@ If your browser crashes or you accidentally close the tab, don't worry. When you
 |-------|-----------|-------|
 | Backend | Flask (Python 3.12) | Two separate apps: student + admin |
 | WSGI Server | Waitress | 64 threads, production-grade |
-| Database | MySQL 8 (Aiven Cloud) | Managed, with JSON column support |
-| DB Driver | PyMySQL + DBUtils PooledDB | Connection pooling (50 student / 2 admin) |
+| Database | PostgreSQL 18 (Aiven Cloud) | Managed, with JSONB column support |
+| DB Driver | psycopg2-binary + DBUtils PooledDB | Connection pooling (50 student / 10 admin) |
 | Auth | JWT + Flask Sessions | Dual auth for Capacitor WebView compatibility |
 | Password Hashing | Argon2 | Memory-hard, ASIC-resistant |
 | Push Notifications | FCM (`firebase-admin`) | Multicast to all registered devices |
@@ -418,7 +418,7 @@ If your browser crashes or you accidentally close the tab, don't worry. When you
 │          └──────────┬───────────────┘                  │
 │                     │                                 │
 │             ┌───────▼───────┐                         │
-│             │ MySQL (Aiven)  │                         │
+│             │ PostgreSQL (Aiven) │                     │
 │             │ db: iste       │                         │
 │             └───────────────┘                         │
 └──────────────────────────────────────────────────────┘
@@ -469,7 +469,8 @@ iste/
 ├── admin.html              # Admin dashboard (all management tools)
 ├── build.py                # Build pipeline (minifies → www/)
 │
-├── schema.db               # MySQL schema
+├── schema.sql              # PostgreSQL schema
+├── migrate_mysql_to_postgres.py  # One-time verified data migration
 ├── sample_question_template.xlsx   # Downloadable Excel template
 ├── .env                    # Environment variables (gitignored)
 ├── requirements.txt        # Python dependencies
@@ -491,7 +492,7 @@ iste/
 
 ```
 Python 3.10+         →  https://python.org
-MySQL 8+             →  https://aiven.io (free cloud) or local install
+PostgreSQL 18+       →  https://aiven.io (free cloud) or local install
 Node.js 18+          →  https://nodejs.org
 Firebase project     →  https://console.firebase.google.com
 Android Studio       →  https://developer.android.com/studio (for APK)
@@ -510,14 +511,50 @@ pip3 install -r requirements.txt
 ### 2. Database Setup
 
 ```bash
-# Use the ISTE database
-use ISTE;
+# On Aiven the default database is `defaultdb`
+\c defaultdb
 
-# Create MySQL `stud` users
-CREATE USER 'stud'@'%' IDENTIFIED BY 'stud-password';
-GRANT SELECT, INSERT, UPDATE ON iste.* TO 'stud'@'%';
-FLUSH PRIVILEGES;
+# Apply the PostgreSQL schema (includes the helper functions and constraints)
+\i schema.sql
+
+# Create the least-privilege `stud` role used by the student app
+CREATE ROLE stud LOGIN PASSWORD 'student-db-password';
+GRANT USAGE ON SCHEMA public TO stud;
+GRANT SELECT ON assessment_questions, assessments, questions, student_messages TO stud;
+GRANT SELECT, INSERT ON sent_notifications TO stud;
+GRANT SELECT, INSERT, UPDATE ON student_submissions, user_devices, users TO stud;
+GRANT USAGE ON SEQUENCE user_devices_id_seq TO stud;   -- needed for device INSERTs
 ```
+
+### Migrating an existing MySQL deployment to PostgreSQL
+
+`migrate_mysql_to_postgres.py` copies every row and verifies both row counts and a
+content fingerprint for all nine tables before it commits anything.
+
+1. Keep the old Aiven MySQL credentials in `.env` as `mysql_host`, `mysql_port`,
+   `mysql_user`, `mysql_password`, `mysql_db`.
+2. Add the new Aiven PostgreSQL credentials as `pg_host`, `pg_port`, `pg_user`,
+   `pg_password`, `pg_db`, `pg_sslmode=require`.
+3. Run it from the project root with the venv active:
+
+   ```bash
+   pip install -r requirements.txt        # now installs psycopg2-binary
+   python migrate_mysql_to_postgres.py
+   ```
+
+   It applies `schema.sql`, copies all rows, recreates the `stud` role with its
+   original grants and prints `MATCH` for every table. Use `--force` to truncate
+   the target and retry.
+4. In Render, point `host`, `port`, `db`, `admin` and `password` at the PostgreSQL
+   service and add `sslmode=require`, then redeploy. `student`/`stud_pwd` stay the
+   same — the `stud` role is recreated with the same password and grants.
+5. Leave MySQL running until you have confirmed the app on PostgreSQL (the free
+   MySQL plan ends 21 Dec 2026).
+
+Translation notes: `AUTO_INCREMENT` → identity columns, `UNSIGNED` integers →
+`BIGINT` with a non-negative check, `ENUM` → `TEXT` + `CHECK`, `DATETIME` →
+`TIMESTAMP`, `JSON` → `JSONB`, MySQL's `JSON_SCHEMA_VALID` → equivalent `jsonb`
+checks, and the MySQL cleanup `EVENT` → an APScheduler job in `admin.py`.
 
 **Why `stud` as a user?**
 - `stud` — used by the student app. Can only read data and submit test answers. Cannot delete anything or change other schemas.
@@ -533,14 +570,15 @@ jwt_secret=<64-char-hex>
 admin_secret_key=<64-char-hex>
 admin_jwt_secret=<64-char-hex>
 
-# MySQL
-host=mysql-xxxxx.aivencloud.com
+# PostgreSQL
+host=pg-xxxxx.aivencloud.com
 port=18290
-db=iste
+db=defaultdb
 student=stud
 stud_pwd=<student-db-password>
 admin=avnadmin
 password=<admin-db-password>
+sslmode=require
 
 # Generate admin password hash:
 # python3 -c "from argon2 import PasswordHasher; print(PasswordHasher().hash('your-password'))"
@@ -574,9 +612,9 @@ python3 admin.py
 
 ```sql
 users                    -- student accounts
-  user_id INT UNSIGNED PK    -- SASTRA registration number
+  user_id BIGINT PK           -- SASTRA registration number (CHECK >= 0)
   name VARCHAR(80)
-  details JSON                -- {"year": int, "degree": str, "stream": str}
+  details JSONB               -- {"year": int, "degree": str, "stream": str}
   password VARCHAR(255)       -- Argon2 hash
 
 user_devices             -- FCM device tokens
@@ -584,25 +622,25 @@ user_devices             -- FCM device tokens
   fcm_token VARCHAR(512) UNIQUE
 
 questions                -- question bank
-  id AUTO_INCREMENT PK
-  type ENUM('MCQ','MSQ','INT','NUM')
+  id BIGINT GENERATED BY DEFAULT AS IDENTITY PK
+  type TEXT CHECK (type IN ('MCQ','MSQ','INT','NUM'))
   question TEXT
-  answer JSON                 -- format depends on type
-  mark TINYINT
-  negative_mark TINYINT
+  answer JSONB                -- format depends on type
+  mark SMALLINT
+  negative_mark SMALLINT
 
 assessments              -- test definitions
-  id AUTO_INCREMENT PK
-  type ENUM('WEEK','DAY','MOCK')
+  id BIGINT GENERATED BY DEFAULT AS IDENTITY PK
+  type TEXT CHECK (type IN ('WEEK','DAY','MOCK'))
   title VARCHAR(255)
-  start_at DATETIME           -- test window opens
-  end_at DATETIME             -- test window closes
-  total_duration INT          -- time limit in minutes
-  reminders JSON              -- ["1d","2h","1h","15m","5m"]
+  start_at TIMESTAMP          -- test window opens
+  end_at TIMESTAMP            -- test window closes
+  total_duration BIGINT       -- time limit in minutes
+  reminders JSONB             -- ["1d","2h","1h","15m","5m"]
 
 assessment_questions     -- many-to-many: which questions in which test
 student_submissions      -- graded attempts
-  detailed_log JSON           -- per-question: {score, time, response}
+  detailed_log JSONB          -- per-question: {score, time, response}
 
 sent_notifications       -- tracks sent reminders (dedup)
 push_queue               -- pending push notifications (PENDING → SENT)

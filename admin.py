@@ -3,8 +3,9 @@ import os
 import firebase_admin
 import jwt
 import pandas as pd
-import pymysql
+import psycopg2
 import pytz
+from psycopg2.extras import RealDictCursor
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from threading import Thread, Lock
@@ -43,9 +44,17 @@ app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=16)
 
 IST = pytz.timezone("Asia/Kolkata")
 
-# ---------- Database pool ----------
+# ---------- Database pool (PostgreSQL) ----------
+def _pg_connect(**kwargs):
+    """psycopg2 has no `autocommit` connect option, so set it after connecting."""
+    kwargs.pop("autocommit", None)
+    conn = psycopg2.connect(**kwargs)
+    conn.autocommit = True
+    return conn
+
+
 admin_pool = PooledDB(
-    creator=pymysql,
+    creator=_pg_connect,
     maxconnections=10,
     blocking=True,
     host=os.environ["host"],
@@ -53,8 +62,7 @@ admin_pool = PooledDB(
     user=os.environ["admin"],
     password=os.environ["password"],
     database=os.environ["db"],
-    autocommit=True,
-    charset="utf8mb4",
+    sslmode=os.environ.get("sslmode", "require"),
 )
 
 def get_admin_conn():
@@ -167,8 +175,8 @@ def _fetch_assessment_submission_rows(cur, aid):
             a.title,
             a.type,
             a.series_no,
-            IFNULL(sub.total_score, 0) AS total_score,
-            IFNULL(sub.total_time_sec, 0) AS total_time_taken_sec,
+            COALESCE(sub.total_score, 0) AS total_score,
+            COALESCE(sub.total_time_sec, 0) AS total_time_taken_sec,
             sub.submitted_at,
             sub.detailed_log,
             (SELECT COUNT(*) FROM assessment_questions aq WHERE aq.assessment_id = a.id) AS total_questions,
@@ -226,7 +234,7 @@ def upload_excel():
 
     col_map = {str(c).strip().lower(): str(c) for c in df.columns}
     conn = get_admin_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     all_ids = []
     count = 0
 
@@ -363,8 +371,9 @@ def upload_excel():
             cur.execute("""
                 INSERT INTO questions (type, question, answer, mark, negative_mark)
                 VALUES (%s, %s, %s, %s, %s)
+                RETURNING id
             """, (q_type, question_text, json.dumps(ans_dict), mark, neg_mark))
-            all_ids.append(cur.lastrowid)
+            all_ids.append(cur.fetchone()["id"])
             count += 1
 
     conn.commit()
@@ -412,7 +421,7 @@ def questions_by_ids():
     if not ids:
         return jsonify([])
     conn = get_admin_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     placeholders = ','.join(['%s'] * len(ids))
     cur.execute(f"SELECT id, type, question, answer, mark, negative_mark, question_image, option_images FROM questions WHERE id IN ({placeholders})", ids)
     rows = cur.fetchall()
@@ -475,14 +484,15 @@ def create_question():
         return jsonify({"error": "Invalid question type"}), 400
 
     conn = get_admin_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     try:
         cur.execute(
-            "INSERT INTO questions (type, question, answer, mark, negative_mark, question_image, option_images) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            "INSERT INTO questions (type, question, answer, mark, negative_mark, question_image, option_images) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id",
             (q_type, question_text, json.dumps(ans_dict), mark, neg_mark, question_image, json.dumps(option_images) if option_images else None)
         )
+        qid = cur.fetchone()["id"]
         conn.commit()
-        qid = cur.lastrowid
     finally:
         cur.close()
         conn.close()
@@ -494,7 +504,7 @@ def create_question():
 def update_question(qid):
     data = request.json
     conn = get_admin_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     try:
         cur.execute("SELECT id FROM questions WHERE id=%s", (qid,))
         if not cur.fetchone():
@@ -662,7 +672,7 @@ scheduler.start()
 def sync_all_future_alerts():
     """Runs on startup to ensure all future assessments have their jobs in the scheduler."""
     conn = get_admin_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     try:
         cur.execute("SELECT id, title, start_at, end_at, reminders FROM assessments WHERE start_at > NOW()")
         for a in cur.fetchall():
@@ -687,7 +697,7 @@ def process_push_queue():
         return
     try:
         conn = get_admin_conn()
-        cur = conn.cursor(pymysql.cursors.DictCursor)
+        cur = conn.cursor(cursor_factory=RealDictCursor)
 
         cur.execute("SELECT id, assessment_id, title, body FROM push_queue WHERE status = 'PENDING' AND (scheduled_at IS NULL OR scheduled_at <= NOW())")
         pending_pushes = cur.fetchall()
@@ -762,6 +772,27 @@ scheduler.add_job(
 )
 
 
+def _cleanup_old_notifications():
+    """Replaces the MySQL EVENT that purged old notification rows hourly."""
+    conn = get_admin_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("DELETE FROM sent_notifications WHERE sent_at < NOW() - INTERVAL '1 day'")
+    finally:
+        cur.close()
+        conn.close()
+
+
+scheduler.add_job(
+    func=_cleanup_old_notifications,
+    trigger='interval',
+    hours=1,
+    id='cleanup_old_notifications',
+    replace_existing=True,
+    max_instances=1
+)
+
+
 # ---------- Assessments ----------
 @app.route("/admin/create_assessment", methods=["POST"])
 @admin_required
@@ -790,8 +821,9 @@ def create_assessment():
     cur.execute("""
         INSERT INTO assessments (series_no, title, type, start_at, end_at, reminders, total_duration)
         VALUES (%s, %s, %s, %s, %s, %s, %s)
+        RETURNING id
     """, (data.get("series_no"), title, data.get("type", "WEEK"), start_at.strftime("%Y-%m-%d %H:%M:%S"), end_at.strftime("%Y-%m-%d %H:%M:%S"), json.dumps(data.get("reminders", [])), duration))
-    aid = cur.lastrowid
+    aid = cur.fetchone()[0]
     for qid in q_ids:
         cur.execute("INSERT INTO assessment_questions (assessment_id, question_id) VALUES (%s, %s)", (aid, qid))
 
@@ -812,7 +844,7 @@ def create_assessment():
 @admin_required
 def admin_assessments_list():
     conn = get_admin_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     cur.execute("""
         SELECT a.id, a.title, a.type, a.series_no, a.start_at, a.end_at, a.total_duration,
                (SELECT COUNT(*) FROM assessment_questions aq WHERE aq.assessment_id = a.id) AS question_count,
@@ -838,7 +870,7 @@ def admin_assessments_list():
 @admin_required
 def admin_assessment_detail(aid):
     conn = get_admin_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     cur.execute("SELECT * FROM assessments WHERE id=%s", (aid,))
     row = cur.fetchone()
     if not row:
@@ -897,7 +929,7 @@ def admin_assessment_detail(aid):
 def update_assessment(aid):
     data = request.json or {}
     conn = get_admin_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     cur.execute("SELECT * FROM assessments WHERE id=%s", (aid,))
     existing = cur.fetchone()
     if not existing:
@@ -993,7 +1025,7 @@ def update_assessment(aid):
 @admin_required
 def delete_assessment(aid):
     conn = get_admin_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     cur.execute("SELECT * FROM assessments WHERE id=%s", (aid,))
     existing = cur.fetchone()
     if not existing:
@@ -1017,7 +1049,7 @@ def update_assessment_questions(aid):
         return jsonify({"error": "No questions provided"}), 400
 
     conn = get_admin_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     cur.execute("SELECT * FROM assessments WHERE id=%s", (aid,))
     existing = cur.fetchone()
     if not existing:
@@ -1104,11 +1136,11 @@ def update_assessment_questions(aid):
 def admin_attempts():
     user_id = request.args.get("user_id")
     conn = get_admin_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     query = """
         SELECT u.user_id, u.name, a.id as assessment_id, a.title, a.type, a.series_no,
                a.start_at, a.end_at, a.total_duration,
-               IFNULL(sub.total_score,0) as total_score, IFNULL(sub.total_time_sec,0) as total_time_taken_sec,
+               COALESCE(sub.total_score,0) as total_score, COALESCE(sub.total_time_sec,0) as total_time_taken_sec,
                sub.submitted_at, sub.detailed_log,
                (SELECT COUNT(*) FROM assessment_questions aq WHERE aq.assessment_id=a.id) as total_questions,
                (SELECT SUM(q2.mark) FROM assessment_questions aq2 JOIN questions q2 ON aq2.question_id=q2.id WHERE aq2.assessment_id=a.id) as max_marks,
@@ -1161,10 +1193,11 @@ def admin_attempts():
 @admin_required
 def admin_attempt_details(uid, aid):
     conn = get_admin_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     cur.execute("SELECT detailed_log FROM student_submissions WHERE user_id=%s AND assessment_id=%s", (uid, aid))
     sub = cur.fetchone()
-    log = json.loads(sub["detailed_log"]) if sub else {}
+    raw_log = sub["detailed_log"] if sub else None
+    log = json.loads(raw_log) if isinstance(raw_log, str) else (raw_log or {})
     cur.execute("""
         SELECT q.id, q.question, q.type, q.answer as correct_answer, q.mark, q.negative_mark, q.question_image, q.option_images
         FROM assessment_questions aq
@@ -1264,10 +1297,10 @@ def send_message():
 def admin_students():
     q = request.args.get("q", "").strip()
     conn = get_admin_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     try:
         if q:
-            cur.execute("SELECT user_id, name, details FROM users WHERE user_id LIKE %s ORDER BY user_id ASC", (f"%{q}%",))
+            cur.execute("SELECT user_id, name, details FROM users WHERE user_id::text LIKE %s ORDER BY user_id ASC", (f"%{q}%",))
         else:
             cur.execute("SELECT user_id, name, details FROM users ORDER BY user_id ASC")
         rows = cur.fetchall()
@@ -1290,7 +1323,7 @@ def admin_students():
 @admin_required
 def export_assessment(aid):
     conn = get_admin_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     cur.execute("""
         SELECT u.user_id, u.name, a.title, a.type, a.series_no, a.start_at, a.end_at,
                sub.total_score, sub.total_time_sec, sub.submitted_at, sub.detailed_log,
