@@ -67,3 +67,5 @@ coverage.xml
 .DS_Store
 Thumbs.db
 ```
+# Android SDK path (machine-specific)
+android/local.properties

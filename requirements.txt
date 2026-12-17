@@ -3,7 +3,7 @@ openpyxl
 flask
 flask-cors
 flask-session
-pymysql
+psycopg2-binary
 dbutils
 pyjwt
 argon2-cffi

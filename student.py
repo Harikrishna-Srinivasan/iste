@@ -2,8 +2,9 @@ import io
 import json
 import jwt
 import os
-import pymysql
+import psycopg2
 import pytz
+from psycopg2.extras import RealDictCursor
 import random
 import secrets
 import string
@@ -12,7 +13,7 @@ import socket
 
 from argon2 import PasswordHasher
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from dbutils.pooled_db import PooledDB
 from dotenv import load_dotenv
 from flask import Flask, request, jsonify, render_template, make_response, session, redirect
@@ -70,8 +71,16 @@ app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
 IST = pytz.timezone("Asia/Kolkata")
 ROMAN = {1: "I", 2: "II", 3: "III", 4: "IV", 5: "V", 6: "VI", 7: "VII", 8: "VIII", 9: "IX", 10: "X"}
 
+def _pg_connect(**kwargs):
+    """psycopg2 has no `autocommit` connect option, so set it after connecting."""
+    kwargs.pop("autocommit", None)
+    conn = psycopg2.connect(**kwargs)
+    conn.autocommit = True
+    return conn
+
+
 student_pool = PooledDB(
-    creator=pymysql,
+    creator=_pg_connect,
     maxconnections=50,
     maxcached=20,
     blocking=True,
@@ -80,8 +89,9 @@ student_pool = PooledDB(
     user=os.environ["student"],
     password=os.environ["stud_pwd"],
     database=os.environ["db"],
-    autocommit=True,
-    charset="utf8mb4"
+    sslmode=os.environ.get("sslmode", "require"),
+    # Match the app's IST wall-clock TIMESTAMP values when using NOW() in SQL.
+    options="-c timezone=Asia/Kolkata",
 )
 
 def get_student_conn():
@@ -145,7 +155,7 @@ def make_reset_token(user_id):
     payload = {
         "user_id": user_id,
         "purpose": "password_reset",
-        "exp": datetime.now(timezone.utc) + timedelta(minutes=5)
+        "exp": datetime.now(IST) + timedelta(minutes=5)
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGO)
 
@@ -162,7 +172,7 @@ def make_token(uid, is_admin=False, expiry_days=14):
     payload = {
         "user_id": uid,
         "is_admin": is_admin,
-        "exp": datetime.now(timezone.utc) + timedelta(days=expiry_days)
+        "exp": datetime.now(IST) + timedelta(days=expiry_days)
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGO)
 
@@ -243,7 +253,7 @@ def get_my_info():
         if not uid: return {"error": "No token"}
 
         conn = get_student_conn()
-        cur = conn.cursor(pymysql.cursors.DictCursor)
+        cur = conn.cursor(cursor_factory=RealDictCursor)
         try:
             cur.execute("SELECT user_id, name, details FROM users WHERE user_id=%s", (uid,))
             user = cur.fetchone()
@@ -254,7 +264,8 @@ def get_my_info():
         if not user:
             return {"error": "User not found"}
 
-        details = json.loads(user.get("details", "{}"))
+        raw_details = user.get("details")
+        details = json.loads(raw_details) if isinstance(raw_details, str) else (raw_details or {})
         year = ROMAN.get(int(details.get("year", 1)), "I")
         stream = details.get("stream", "")
         course = f"{year} - {details.get('degree', '')}" + (f" ({stream})" if stream else "")
@@ -273,7 +284,7 @@ def make_registration_token(user_id):
     payload = {
         "user_id": user_id,
         "purpose": "registration",
-        "exp": datetime.now(timezone.utc) + timedelta(minutes=5)
+        "exp": datetime.now(IST) + timedelta(minutes=5)
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGO)
 
@@ -298,7 +309,7 @@ def send_registration_otp():
     conn, cur = None, None
     try:
         conn = get_student_conn()
-        cur = conn.cursor(pymysql.cursors.DictCursor)
+        cur = conn.cursor(cursor_factory=RealDictCursor)
         cur.execute("SELECT user_id FROM users WHERE user_id=%s", (user_id,))
         if cur.fetchone():
             return jsonify({"error": "Register No already exists"}), 409
@@ -384,7 +395,7 @@ def student_register():
         return jsonify({"error": "Year must be between 1 and 4"}), 400
 
     conn = get_student_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     try:
         cur.execute("SELECT user_id FROM users WHERE user_id=%s", (user_id,))
         if cur.fetchone():
@@ -416,7 +427,7 @@ def student_login():
     conn, cur = None, None
     try:
         conn = get_student_conn()
-        cur = conn.cursor(pymysql.cursors.DictCursor)
+        cur = conn.cursor(cursor_factory=RealDictCursor)
         cur.execute("SELECT user_id, password FROM users WHERE user_id=%s", (user_id,))
         user = cur.fetchone()
 
@@ -440,7 +451,7 @@ def student_login():
         if fcm_token:
             try:
                 cur.execute(
-                    "INSERT INTO user_devices (user_id, fcm_token) VALUES (%s, %s) ON DUPLICATE KEY UPDATE fcm_token = VALUES(fcm_token)",
+                    "INSERT INTO user_devices (user_id, fcm_token) VALUES (%s, %s) ON CONFLICT (fcm_token) DO UPDATE SET fcm_token = EXCLUDED.fcm_token",
                     (user["user_id"], fcm_token)
                 )
                 conn.commit()
@@ -507,7 +518,7 @@ def forgot_password():
     except (ValueError, TypeError):
         return jsonify({"error": "Invalid Register No"}), 400
     conn = get_student_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     try:
         cur.execute("SELECT user_id FROM users WHERE user_id=%s", (user_id,))
         if not cur.fetchone():
@@ -587,7 +598,7 @@ def register_device():
     conn = get_student_conn()
     cur = conn.cursor()
     try:
-        cur.execute("INSERT INTO user_devices (user_id, fcm_token) VALUES (%s, %s) ON DUPLICATE KEY UPDATE fcm_token = VALUES(fcm_token)", (uid, token))
+        cur.execute("INSERT INTO user_devices (user_id, fcm_token) VALUES (%s, %s) ON CONFLICT (fcm_token) DO UPDATE SET fcm_token = EXCLUDED.fcm_token", (uid, token))
         conn.commit()
     finally:
         cur.close()
@@ -615,13 +626,13 @@ def gen_captcha():
 def get_active_assessments():
     uid = request.user["user_id"]
     conn = get_student_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     try:
         cur.execute("""
             SELECT id, title, type, series_no, start_at, end_at, total_duration
             FROM assessments
             WHERE end_at IS NOT NULL
-              AND DATE_ADD(end_at, INTERVAL COALESCE(total_duration, 60) MINUTE) >= NOW()
+              AND end_at + make_interval(mins => COALESCE(total_duration, 60)::int) >= NOW()
             ORDER BY start_at ASC
         """)
         rows = cur.fetchall()
@@ -647,7 +658,7 @@ def get_active_assessments():
 def upcoming_reminders():
     uid = request.user["user_id"]
     conn = get_student_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     try:
         now = datetime.now(IST)
         cur.execute("""
@@ -663,7 +674,10 @@ def upcoming_reminders():
             start = a["start_at"]
             if start.tzinfo is None: start = IST.localize(start)
             title = f"{a['type']} {a['series_no']}: {a['title']}" if a.get("series_no") else a["title"]
-            for rem_str in json.loads(a.get("reminders") or "[]"):
+            raw_reminders = a.get("reminders")
+            reminders_list = (json.loads(raw_reminders) if isinstance(raw_reminders, str)
+                              else (raw_reminders or []))
+            for rem_str in reminders_list:
                 delta = timedelta()
                 for part in rem_str.split():
                     if "d" in part: delta += timedelta(days=int(part[:-1]))
@@ -695,42 +709,33 @@ def notification_sent():
 @app.route("/get_pending_notifications", methods=["GET"])
 @token_required
 def get_pending_notifications():
+    """Only pushes the admin actually scheduled and the queue has delivered.
+
+    Nothing is derived from assessment times here, so reloading the page or
+    polling again cannot re-create a notification that was already dismissed.
+    """
     uid = request.user["user_id"]
     conn = get_student_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     try:
-        cur.execute("SELECT id, title, start_at, total_duration, reminders FROM assessments WHERE start_at > NOW() - INTERVAL 1 DAY")
-        assessments = cur.fetchall()
-        cur.execute("SELECT assessment_id, reminder_str FROM sent_notifications WHERE user_id = %s", (uid,))
-        acked = {}
-        for row in cur.fetchall():
-            acked.setdefault(row["assessment_id"], set()).add(row["reminder_str"])
-
-        pending = []
-        now = datetime.now(IST)
-        for a in assessments:
-            aid, start_at = a["id"], a["start_at"]
-            if start_at.tzinfo is None: start_at = IST.localize(start_at)
-            reminders = json.loads(a.get("reminders") or "[]") if isinstance(a.get("reminders"), str) else (a.get("reminders") or [])
-
-            milestones = ["CREATED"]
-            for r in reminders:
-                r_sec = 0
-                if "d" in r: r_sec = int(r[:-1]) * 86400
-                elif "h" in r: r_sec = int(r[:-1]) * 3600
-                elif "m" in r: r_sec = int(r[:-1]) * 60
-
-                if now >= (start_at - timedelta(seconds=r_sec)):
-                    milestones.append(f"REMINDER_{r}")
-
-            if now >= (start_at - timedelta(seconds=15)): milestones.append("STARTED")
-
-            user_acked = acked.get(aid, set())
-            for m in milestones:
-                if m not in user_acked and (now < start_at + timedelta(minutes=a["total_duration"] or 60)):
-                    pending.append({"assessment_id": aid, "title": a["title"], "milestone": m})
-                    break
-        return jsonify(pending)
+        cur.execute("""
+            SELECT q.id, q.title, q.body, q.assessment_id
+            FROM push_queue q
+            LEFT JOIN notification_dismissals d
+              ON d.push_id = q.id AND d.user_id = %s
+            WHERE d.push_id IS NULL
+              AND q.status = 'SENT'
+              AND (q.scheduled_at IS NULL OR q.scheduled_at <= NOW())
+              AND q.created_at >= NOW() - INTERVAL '7 days'
+            ORDER BY COALESCE(q.scheduled_at, q.created_at) DESC
+            LIMIT 20
+        """, (uid,))
+        return jsonify([{
+            "push_id": row["id"],
+            "title": row["title"],
+            "body": row["body"],
+            "assessment_id": row["assessment_id"],
+        } for row in cur.fetchall()])
     finally:
         cur.close()
         conn.close()
@@ -738,13 +743,20 @@ def get_pending_notifications():
 @app.route("/ack_notification", methods=["POST"])
 @token_required
 def ack_notification():
+    """Record that this student dismissed a scheduled push, permanently."""
     uid = request.user["user_id"]
-    data = request.json
-    if not data.get("assessment_id") or not data.get("milestone"): return jsonify({"error": "Bad request"}), 400
+    data = request.json or {}
+    push_id = data.get("push_id")
+    if not push_id:
+        return jsonify({"error": "Bad request"}), 400
     conn = get_student_conn()
     cur = conn.cursor()
     try:
-        cur.execute("INSERT INTO sent_notifications (user_id, assessment_id, reminder_str, sent_at) VALUES (%s, %s, %s, NOW()) ON DUPLICATE KEY UPDATE reminder_str = VALUES(reminder_str), sent_at = NOW()", (uid, data.get("assessment_id"), data.get("milestone")))
+        cur.execute("""
+            INSERT INTO notification_dismissals (user_id, push_id)
+            VALUES (%s, %s)
+            ON CONFLICT (user_id, push_id) DO NOTHING
+        """, (uid, push_id))
         conn.commit()
         return jsonify({"success": True})
     finally:
@@ -755,7 +767,7 @@ def ack_notification():
 @token_required
 def get_student_messages():
     conn = get_student_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     try:
         cur.execute("SELECT id, title, body, is_read, created_at FROM student_messages WHERE created_at <= NOW() ORDER BY created_at DESC LIMIT 50")
         messages = cur.fetchall()
@@ -786,7 +798,7 @@ def mark_message_read():
 def get_questions(aid):
     uid = request.user["user_id"]
     conn = get_student_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     try:
         cur.execute("SELECT user_id FROM student_submissions WHERE user_id=%s AND assessment_id=%s AND submitted_at IS NOT NULL", (uid, aid))
         if cur.fetchone(): return jsonify({"error": "Already submitted"}), 403
@@ -831,7 +843,7 @@ def get_questions(aid):
                 return jsonify({"error": "Assessment has not started yet"}), 403
             if e_at and now > e_at:
                 return jsonify({"error": "Assessment window has closed"}), 403
-            cur.execute("INSERT IGNORE INTO student_submissions (user_id, assessment_id, total_score, total_time_sec, detailed_log, submitted_at) VALUES (%s, %s, 0, 0, '{}', NULL)", (uid, aid))
+            cur.execute("INSERT INTO student_submissions (user_id, assessment_id, total_score, total_time_sec, detailed_log, submitted_at) VALUES (%s, %s, 0, 0, '{}', NULL) ON CONFLICT (user_id, assessment_id) DO NOTHING", (uid, aid))
             conn.commit()
             cur.execute("UPDATE student_submissions SET started_at=NOW() WHERE user_id=%s AND assessment_id=%s AND started_at IS NULL", (uid, aid))
             conn.commit()
@@ -870,7 +882,7 @@ def submit_test():
     body = request.json
     aid = body.get("assessment_id")
     conn = get_student_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     try:
         cur.execute("SELECT user_id FROM student_submissions WHERE user_id=%s AND assessment_id=%s AND submitted_at IS NOT NULL", (uid, aid))
         if cur.fetchone(): return jsonify({"error": "Already submitted"}), 403
@@ -912,13 +924,13 @@ def submit_test():
 def student_history():
     uid = request.user["user_id"]
     conn = get_student_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     try:
         cur.execute("""
             SELECT a.title, a.type, a.series_no, a.start_at, a.end_at, a.total_duration,
-                   a.id as assessment_id, IFNULL(sub.total_score, 0) as total_score,
-                   IFNULL(sub.total_time_sec, 0) as total_time_taken_sec,
-                   IF(sub.user_id IS NOT NULL AND sub.submitted_at IS NOT NULL, 1, 0) as is_attempted,
+                   a.id as assessment_id, COALESCE(sub.total_score, 0) as total_score,
+                   COALESCE(sub.total_time_sec, 0) as total_time_taken_sec,
+                   CASE WHEN sub.user_id IS NOT NULL AND sub.submitted_at IS NOT NULL THEN 1 ELSE 0 END as is_attempted,
                    sub.detailed_log,
                    (SELECT COUNT(*) FROM assessment_questions aq WHERE aq.assessment_id = a.id) as total_questions,
                    (SELECT SUM(q2.mark) FROM assessment_questions aq2 JOIN questions q2 ON aq2.question_id = q2.id WHERE aq2.assessment_id = a.id) as max_marks,
@@ -956,7 +968,7 @@ def student_history():
 def student_attempt_details(aid):
     uid = request.user["user_id"]
     conn = get_student_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     try:
         cur.execute("SELECT start_at, total_duration FROM assessments WHERE id=%s", (aid,))
         a = cur.fetchone()
@@ -965,7 +977,8 @@ def student_attempt_details(aid):
 
         cur.execute("SELECT detailed_log FROM student_submissions WHERE user_id=%s AND assessment_id=%s", (uid, aid))
         sub = cur.fetchone()
-        log_data = json.loads(sub["detailed_log"]) if sub else {}
+        raw_log = sub["detailed_log"] if sub else None
+        log_data = json.loads(raw_log) if isinstance(raw_log, str) else (raw_log or {})
 
         cur.execute("SELECT q.id, q.question, q.type, q.answer as correct_answer, q.mark, q.negative_mark, q.question_image, q.option_images FROM assessment_questions aq JOIN questions q ON aq.question_id = q.id WHERE aq.assessment_id = %s", (aid,))
         result = []
@@ -996,7 +1009,7 @@ def student_heartbeat():
     q_times = body.get("q_times", {})
     if not aid: return jsonify({"error": "Missing assessment_id"}), 400
     conn = get_student_conn()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    cur = conn.cursor(cursor_factory=RealDictCursor)
     try:
         cur.execute("SELECT user_id FROM student_submissions WHERE user_id=%s AND assessment_id=%s AND submitted_at IS NOT NULL", (uid, aid))
         if cur.fetchone(): return jsonify({"error": "Already submitted"}), 403
@@ -1047,9 +1060,11 @@ if __name__ == "__main__":
     try:
         c = get_student_conn()
         cur = c.cursor()
-        cur.execute("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=%s AND table_name='student_submissions' AND column_name='started_at'", (os.environ["db"],))
+        cur.execute("SELECT COUNT(*) FROM information_schema.columns "
+                    "WHERE table_schema='public' AND table_name='student_submissions' "
+                    "AND column_name='started_at'")
         if cur.fetchone()[0] == 0:
-            cur.execute("ALTER TABLE student_submissions ADD COLUMN started_at DATETIME DEFAULT NULL")
+            cur.execute("ALTER TABLE student_submissions ADD COLUMN started_at TIMESTAMP DEFAULT NULL")
             c.commit()
         cur.close(); c.close()
     except: pass
