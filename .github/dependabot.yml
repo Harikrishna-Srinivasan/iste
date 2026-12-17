@@ -9,3 +9,8 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
+    # Skip build-time-only dependencies (devDependencies such as @capacitor/cli);
+    # runtime packages are still checked. GitHub supports monthly at the least
+    # frequent for npm, so monthly is the closest to a 2-month cadence.
+    allow:
+      - dependency-type: "production"

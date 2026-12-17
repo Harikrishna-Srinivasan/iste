@@ -433,15 +433,36 @@
 
         const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 
+        // Server timestamps without an offset are IST wall-clock values; mark them
+        // as +05:30 so the browser converts them correctly on any device.
+        function istDate(value) {
+            if (value == null || value === '') return null;
+            if (value instanceof Date) return value;
+            let s = String(value).trim();
+            const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(s);
+            if (!hasZone) { s = s.replace(' ', 'T'); if (s.endsWith('T')) return null; s += '+05:30'; }
+            return new Date(s);
+        }
+
+        // "Now" whose local getters show IST wall-clock, whatever the device timezone.
+        function istNow() {
+            return new Date(Date.now() + (new Date().getTimezoneOffset() + 330) * 60000);
+        }
+
+        function istTodayISO() {
+            const d = istNow();
+            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        }
+
         function fmtDateStr(s) {
             if (!s) return '';
-            const d = new Date(s);
+            const d = istDate(s);
             if (isNaN(d.getTime())) return '';
             return `${String(d.getDate()).padStart(2,'0')}-${MONTHS[d.getMonth()]}-${d.getFullYear()}`;
         }
         function fmtTimeStr(s) {
             if (!s) return '';
-            const d = new Date(s);
+            const d = istDate(s);
             if (isNaN(d.getTime())) return '';
             const h = d.getHours(), m = String(d.getMinutes()).padStart(2, '0');
             const ampm = h >= 12 ? 'PM' : 'AM';
@@ -451,7 +472,7 @@
 
         function fmtDateExcel(iso) {
             if (!iso) return '';
-            const d = new Date(iso);
+            const d = istDate(iso);
             if (isNaN(d.getTime())) return '';
             return String(d.getDate()).padStart(2, '0') + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + d.getFullYear();
         }
@@ -510,13 +531,13 @@
 
         function formatLocal(dt) {
             if (!dt) return '-';
-            const d = new Date(dt);
+            const d = istDate(dt);
             return d.toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
         }
 
         function resultsTime(endAt, duration) {
             if (!endAt) return '-';
-            const d = new Date(new Date(endAt).getTime() + (duration || 0) * 60000);
+            const d = new Date(istDate(endAt).getTime() + (duration || 0) * 60000);
             return d.toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
         }
 
@@ -531,13 +552,13 @@
         }
 
         function prefillStart() {
-            const today = new Date();
+            const today = istNow();
             const dd = String(today.getDate()).padStart(2, '0');
             const monthName = MONTHS[today.getMonth()];
             const yyyy = today.getFullYear();
             const todayStr = `${dd}-${monthName}-${yyyy}`;
 
-            const now = new Date();
+            const now = istNow();
             const hh = String(now.getHours()).padStart(2, '0');
             const mm = String(now.getMinutes()).padStart(2, '0');
             const nextMM = String((now.getMinutes() + 10) % 60).padStart(2, '0');
@@ -1040,7 +1061,7 @@
             const ws = XLSX.utils.json_to_sheet(rows);
             const wb = XLSX.utils.book_new();
             XLSX.utils.book_append_sheet(wb, ws, 'Students');
-            XLSX.writeFile(wb, `ISTE_Students_${new Date().toISOString().slice(0, 10)}.xlsx`);
+            XLSX.writeFile(wb, `ISTE_Students_${istTodayISO()}.xlsx`);
         }
 
         function renderEditPanel(a) {
@@ -1094,8 +1115,8 @@
                 </div>`;
             }).join('');
 
-            const s = a.start_at ? new Date(a.start_at) : null;
-            const e = a.end_at ? new Date(a.end_at) : null;
+            const s = a.start_at ? istDate(a.start_at) : null;
+            const e = a.end_at ? istDate(a.end_at) : null;
             const fmtDate = d => d ? `${String(d.getDate()).padStart(2,'0')}-${MONTHS[d.getMonth()]}-${d.getFullYear()}` : '';
             const fmtTime24 = d => d ? `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}` : '';
             const fmtTimeAMPM = d => {
@@ -1173,18 +1194,18 @@
                 const data = await res.json();
                 if (!res.ok) throw new Error(data.error || 'Failed to load assessments');
                 assessmentsListData = data || [];
-                const today = new Date();
+                const today = istNow();
                 const tDD = String(today.getDate()).padStart(2, '0');
                 const tMon = MONTHS[today.getMonth()];
                 const tYYYY = today.getFullYear();
                 const todayFmt = tDD + '-' + tMon + '-' + tYYYY;
-                const todayISO = today.toISOString().slice(0, 10);
+                const todayISO = istTodayISO();
                 document.getElementById('report-end-date').value = todayFmt;
                 document.getElementById('report-end-date-hidden').value = todayISO;
                 if (data.length) {
                     const earliest = data.map(a => a.start_at).filter(Boolean).sort()[0];
                     if (earliest) {
-                        const d = new Date(earliest);
+                        const d = istDate(earliest);
                         document.getElementById('report-start-date').value = String(d.getDate()).padStart(2, '0') + '-' + MONTHS[d.getMonth()] + '-' + d.getFullYear();
                         document.getElementById('report-start-date-hidden').value = earliest.slice(0, 10);
                     } else {
@@ -1509,7 +1530,7 @@
             }
             container.innerHTML = data.map(a => {
                 const now = new Date();
-                const endPassed = a.end_at && new Date(a.end_at) < now;
+                const endPassed = a.end_at && istDate(a.end_at) < now;
                 const dc = endPassed ? (a.submission_count || 0) : (a.entry_count || 0);
                 const cl = endPassed ? 'submitted' : 'entered';
                 return `
@@ -1546,7 +1567,7 @@
             const end = endISO ? new Date(endISO + 'T23:59:59') : null;
             return assessmentsListData.filter(a => {
                 if (!a.start_at) return false;
-                const d = new Date(a.start_at);
+                const d = istDate(a.start_at);
                 if (start && d < start) return false;
                 if (end && d > end) return false;
                 return true;
@@ -1573,7 +1594,7 @@
             const ws = XLSX.utils.json_to_sheet(rows);
             const wb = XLSX.utils.book_new();
             XLSX.utils.book_append_sheet(wb, ws, 'Summary');
-            XLSX.writeFile(wb, 'ISTE_Summary_' + new Date().toISOString().slice(0, 10) + '.xlsx');
+            XLSX.writeFile(wb, 'ISTE_Summary_' + istTodayISO() + '.xlsx');
             showStatus(statusEl, 'Exported ' + rows.length + ' assessments.', 'success');
         }
 
@@ -1615,7 +1636,7 @@
             const ws = XLSX.utils.json_to_sheet(allRows);
             const wb = XLSX.utils.book_new();
             XLSX.utils.book_append_sheet(wb, ws, 'Detailed');
-            XLSX.writeFile(wb, 'ISTE_Detailed_' + new Date().toISOString().slice(0, 10) + '.xlsx');
+            XLSX.writeFile(wb, 'ISTE_Detailed_' + istTodayISO() + '.xlsx');
             showStatus(statusEl, 'Exported ' + allRows.length + ' records.', 'success');
         }
 
@@ -1623,8 +1644,8 @@
             const data = assessmentCache.get(aid);
             if (!data || !data.questions || !data.questions.length) return alert('No questions to preview.');
             document.getElementById('preview-title').textContent = data.title || 'Assessment Preview';
-            const s = data.start_at ? new Date(data.start_at) : null;
-            const e = data.end_at ? new Date(data.end_at) : null;
+            const s = data.start_at ? istDate(data.start_at) : null;
+            const e = data.end_at ? istDate(data.end_at) : null;
             const fmt = d => d ? d.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : '';
             document.getElementById('preview-meta').textContent = `Duration: ${data.total_duration || '?'} min | Questions: ${data.questions.length} | ${fmt(s)} — ${fmt(e)}`;
             const body = document.getElementById('preview-body');

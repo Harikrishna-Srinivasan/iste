@@ -13,7 +13,7 @@ import socket
 
 from argon2 import PasswordHasher
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from dbutils.pooled_db import PooledDB
 from dotenv import load_dotenv
 from flask import Flask, request, jsonify, render_template, make_response, session, redirect
@@ -90,6 +90,8 @@ student_pool = PooledDB(
     password=os.environ["stud_pwd"],
     database=os.environ["db"],
     sslmode=os.environ.get("sslmode", "require"),
+    # Match the app's IST wall-clock TIMESTAMP values when using NOW() in SQL.
+    options="-c timezone=Asia/Kolkata",
 )
 
 def get_student_conn():
@@ -153,7 +155,7 @@ def make_reset_token(user_id):
     payload = {
         "user_id": user_id,
         "purpose": "password_reset",
-        "exp": datetime.now(timezone.utc) + timedelta(minutes=5)
+        "exp": datetime.now(IST) + timedelta(minutes=5)
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGO)
 
@@ -170,7 +172,7 @@ def make_token(uid, is_admin=False, expiry_days=14):
     payload = {
         "user_id": uid,
         "is_admin": is_admin,
-        "exp": datetime.now(timezone.utc) + timedelta(days=expiry_days)
+        "exp": datetime.now(IST) + timedelta(days=expiry_days)
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGO)
 
@@ -282,7 +284,7 @@ def make_registration_token(user_id):
     payload = {
         "user_id": user_id,
         "purpose": "registration",
-        "exp": datetime.now(timezone.utc) + timedelta(minutes=5)
+        "exp": datetime.now(IST) + timedelta(minutes=5)
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGO)
 
@@ -707,42 +709,33 @@ def notification_sent():
 @app.route("/get_pending_notifications", methods=["GET"])
 @token_required
 def get_pending_notifications():
+    """Only pushes the admin actually scheduled and the queue has delivered.
+
+    Nothing is derived from assessment times here, so reloading the page or
+    polling again cannot re-create a notification that was already dismissed.
+    """
     uid = request.user["user_id"]
     conn = get_student_conn()
     cur = conn.cursor(cursor_factory=RealDictCursor)
     try:
-        cur.execute("SELECT id, title, start_at, total_duration, reminders FROM assessments WHERE start_at > NOW() - INTERVAL '1 day'")
-        assessments = cur.fetchall()
-        cur.execute("SELECT assessment_id, reminder_str FROM sent_notifications WHERE user_id = %s", (uid,))
-        acked = {}
-        for row in cur.fetchall():
-            acked.setdefault(row["assessment_id"], set()).add(row["reminder_str"])
-
-        pending = []
-        now = datetime.now(IST)
-        for a in assessments:
-            aid, start_at = a["id"], a["start_at"]
-            if start_at.tzinfo is None: start_at = IST.localize(start_at)
-            reminders = json.loads(a.get("reminders") or "[]") if isinstance(a.get("reminders"), str) else (a.get("reminders") or [])
-
-            milestones = ["CREATED"]
-            for r in reminders:
-                r_sec = 0
-                if "d" in r: r_sec = int(r[:-1]) * 86400
-                elif "h" in r: r_sec = int(r[:-1]) * 3600
-                elif "m" in r: r_sec = int(r[:-1]) * 60
-
-                if now >= (start_at - timedelta(seconds=r_sec)):
-                    milestones.append(f"REMINDER_{r}")
-
-            if now >= (start_at - timedelta(seconds=15)): milestones.append("STARTED")
-
-            user_acked = acked.get(aid, set())
-            for m in milestones:
-                if m not in user_acked and (now < start_at + timedelta(minutes=a["total_duration"] or 60)):
-                    pending.append({"assessment_id": aid, "title": a["title"], "milestone": m})
-                    break
-        return jsonify(pending)
+        cur.execute("""
+            SELECT q.id, q.title, q.body, q.assessment_id
+            FROM push_queue q
+            LEFT JOIN notification_dismissals d
+              ON d.push_id = q.id AND d.user_id = %s
+            WHERE d.push_id IS NULL
+              AND q.status = 'SENT'
+              AND (q.scheduled_at IS NULL OR q.scheduled_at <= NOW())
+              AND q.created_at >= NOW() - INTERVAL '7 days'
+            ORDER BY COALESCE(q.scheduled_at, q.created_at) DESC
+            LIMIT 20
+        """, (uid,))
+        return jsonify([{
+            "push_id": row["id"],
+            "title": row["title"],
+            "body": row["body"],
+            "assessment_id": row["assessment_id"],
+        } for row in cur.fetchall()])
     finally:
         cur.close()
         conn.close()
@@ -750,13 +743,20 @@ def get_pending_notifications():
 @app.route("/ack_notification", methods=["POST"])
 @token_required
 def ack_notification():
+    """Record that this student dismissed a scheduled push, permanently."""
     uid = request.user["user_id"]
-    data = request.json
-    if not data.get("assessment_id") or not data.get("milestone"): return jsonify({"error": "Bad request"}), 400
+    data = request.json or {}
+    push_id = data.get("push_id")
+    if not push_id:
+        return jsonify({"error": "Bad request"}), 400
     conn = get_student_conn()
     cur = conn.cursor()
     try:
-        cur.execute("INSERT INTO sent_notifications (user_id, assessment_id, reminder_str, sent_at) VALUES (%s, %s, %s, NOW()) ON CONFLICT (user_id, assessment_id, reminder_str) DO UPDATE SET reminder_str = EXCLUDED.reminder_str, sent_at = NOW()", (uid, data.get("assessment_id"), data.get("milestone")))
+        cur.execute("""
+            INSERT INTO notification_dismissals (user_id, push_id)
+            VALUES (%s, %s)
+            ON CONFLICT (user_id, push_id) DO NOTHING
+        """, (uid, push_id))
         conn.commit()
         return jsonify({"success": True})
     finally:

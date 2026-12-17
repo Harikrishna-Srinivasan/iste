@@ -278,7 +278,7 @@ You can send custom messages to all students:
 ## Frequently Asked Questions (Faculty)
 
 **Q: Can I edit a question after uploading?**
-A: Not through the portal currently. You would need to re-upload the corrected Excel file — duplicates are automatically skipped.
+A: Yes — you can edit questions from the admin dashboard (question bank / assessment questions). This is only allowed **before the exam actually starts**: once the assessment has started, or after it has finished, questions are locked and can no longer be edited. Re-uploading a corrected Excel file is another option — duplicate questions are skipped.
 
 **Q: What if I upload the same file twice?**
 A: No problem — duplicate questions are detected and skipped. Only new questions are added.
@@ -356,7 +356,7 @@ If your browser crashes or you accidentally close the tab, don't worry. When you
 
 ## How to Use the Mobile App
 
-1. Download the APK from the latest **release** that you can see on *https://github.com/Harikrishna-Srinivasan/iste*
+1. Download the APK: **[iste_beta.apk](https://github.com/Harikrishna-Srinivasan/iste/releases/download/v1.3-beta/iste_beta.apk)** (or browse all [releases](https://github.com/Harikrishna-Srinivasan/iste/releases))
 2. Install it on your Android phone (you may need to enable "Install from unknown sources")
 3. Open the app and log in with the same credentials
 4. Allow notification alerts from ISTE so that you can receive **push notifications** for test reminders
@@ -382,8 +382,8 @@ If your browser crashes or you accidentally close the tab, don't worry. When you
 
 | Layer | Technology | Notes |
 |-------|-----------|-------|
-| Backend | Flask (Python 3.12) | Two separate apps: student + admin |
-| WSGI Server | Waitress | 64 threads, production-grade |
+| Backend | Flask (Python 3.10+) | Two separate apps: student + admin |
+| WSGI Server | Waitress | 64 threads (student) / 8 (admin) |
 | Database | PostgreSQL 18 (Aiven Cloud) | Managed, with JSONB column support |
 | DB Driver | psycopg2-binary + DBUtils PooledDB | Connection pooling (50 student / 10 admin) |
 | Auth | JWT + Flask Sessions | Dual auth for Capacitor WebView compatibility |
@@ -392,7 +392,7 @@ If your browser crashes or you accidentally close the tab, don't worry. When you
 | Scheduler | APScheduler | BackgroundScheduler for timed alerts |
 | Mobile | Capacitor 8 | WebView wrapper → Android APK (`com.iste.app`) |
 | Compression | flask-compress | Gzip |
-| Minification | Custom Python script (`build.py`) | Minifies HTML/CSS/JS, outputs to `www/` |
+| Minification | flask-minify | Inline HTML/CSS/JS minification |
 | Excel I/O | Pandas + OpenPyXL (server) / SheetJS (client) | Import questions, export results |
 | Deployment | Render | Auto-deploy from git push |
 
@@ -407,7 +407,7 @@ If your browser crashes or you accidentally close the tab, don't worry. When you
 │  ┌──────────────┐          ┌──────────────┐          │
 │  │ student.py    │          │ admin.py      │          │
 │  │ :5000         │          │ :5002         │          │
-│  │ Waitress      │          │ Flask dev     │          │
+│  │ Waitress      │          │ Waitress      │          │
 │  │               │          │               │          │
 │  │ Auth          │          │ Auth + CAP    │          │
 │  │ Registration  │          │ Question Bank │          │
@@ -435,7 +435,7 @@ If your browser crashes or you accidentally close the tab, don't worry. When you
 
 ### Key Design Decisions
 
-- **Two Flask apps, separate processes** — student app (`student.py`) runs on port 5000 with Waitress, admin app (`admin.py`) runs on port 5002 with Flask dev server. Different DB credentials for least privilege.
+- **Two Flask apps, separate processes** — student app (`student.py`) runs on port 5000 with Waitress (64 threads), admin app (`admin.py`) runs on port 5002 with Waitress (8 threads). Different DB credentials for least privilege.
 - **No bundler** — all HTML files have inline CSS/JS, served as Jinja2 templates from the project root. No React/Vue/Webpack.
 - **Live WebView** — Capacitor loads `https://iste-ws2k.onrender.com` directly. No bundled assets. Updates are instant.
 - **Dual auth** — JWT token cookie (`SameSite=Lax`, 1-day expiry) for API fetch calls + Flask session for page loads. Required because Capacitor WebView breaks `SameSite=None`.
@@ -467,17 +467,14 @@ iste/
 ├── test.html               # Live test environment (anti-cheat)
 ├── admin_login.html        # Admin login (canvas CAPTCHA)
 ├── admin.html              # Admin dashboard (all management tools)
-├── build.py                # Build pipeline (minifies → www/)
 │
 ├── schema.sql              # PostgreSQL schema
-├── migrate_mysql_to_postgres.py  # One-time verified data migration
 ├── sample_question_template.xlsx   # Downloadable Excel template
 ├── .env                    # Environment variables (gitignored)
 ├── requirements.txt        # Python dependencies
 ├── capacitor.config.json   # Capacitor config
 ├── package.json            # Node.js deps for Capacitor plugins
 ├── android/                # Capacitor Android project
-├── www/                    # Built web assets (minified, for deployment)
 ├── setup_bash.sh           # Capacitor setup (Linux/Mac)
 ├── setup_cap.bat           # Capacitor setup (Windows)
 ├── iste.png
@@ -520,41 +517,26 @@ pip3 install -r requirements.txt
 # Create the least-privilege `stud` role used by the student app
 CREATE ROLE stud LOGIN PASSWORD 'student-db-password';
 GRANT USAGE ON SCHEMA public TO stud;
-GRANT SELECT ON assessment_questions, assessments, questions, student_messages TO stud;
-GRANT SELECT, INSERT ON sent_notifications TO stud;
+GRANT SELECT ON assessment_questions, assessments, questions, push_queue TO stud;
+GRANT SELECT, UPDATE ON student_messages TO stud;            -- /student/messages/read
+GRANT SELECT, INSERT ON sent_notifications TO stud;          -- /student/notification_sent
 GRANT SELECT, INSERT, UPDATE ON student_submissions, user_devices, users TO stud;
+GRANT SELECT, INSERT ON notification_dismissals TO stud;     -- permanent notification dismissal
 GRANT USAGE ON SEQUENCE user_devices_id_seq TO stud;   -- needed for device INSERTs
 ```
 
-### Migrating an existing MySQL deployment to PostgreSQL
+### Migrating from MySQL
 
-`migrate_mysql_to_postgres.py` copies every row and verifies both row counts and a
-content fingerprint for all nine tables before it commits anything.
+This project was migrated from MySQL 8 to PostgreSQL. `schema.sql` is the
+authoritative PostgreSQL schema; the original MySQL DDL is no longer part of the
+repository. Translation notes: `AUTO_INCREMENT` → identity columns, `UNSIGNED`
+integers → `BIGINT` with a non-negative check, `ENUM` → `TEXT` + `CHECK`,
+`DATETIME` → `TIMESTAMP`, `JSON` → `JSONB`, MySQL's `JSON_SCHEMA_VALID` →
+equivalent `jsonb` checks, and the MySQL cleanup `EVENT` → an APScheduler job in
+`admin.py`.
 
-1. Keep the old Aiven MySQL credentials in `.env` as `mysql_host`, `mysql_port`,
-   `mysql_user`, `mysql_password`, `mysql_db`.
-2. Add the new Aiven PostgreSQL credentials as `pg_host`, `pg_port`, `pg_user`,
-   `pg_password`, `pg_db`, `pg_sslmode=require`.
-3. Run it from the project root with the venv active:
-
-   ```bash
-   pip install -r requirements.txt        # now installs psycopg2-binary
-   python migrate_mysql_to_postgres.py
-   ```
-
-   It applies `schema.sql`, copies all rows, recreates the `stud` role with its
-   original grants and prints `MATCH` for every table. Use `--force` to truncate
-   the target and retry.
-4. In Render, point `host`, `port`, `db`, `admin` and `password` at the PostgreSQL
-   service and add `sslmode=require`, then redeploy. `student`/`stud_pwd` stay the
-   same — the `stud` role is recreated with the same password and grants.
-5. Leave MySQL running until you have confirmed the app on PostgreSQL (the free
-   MySQL plan ends 21 Dec 2026).
-
-Translation notes: `AUTO_INCREMENT` → identity columns, `UNSIGNED` integers →
-`BIGINT` with a non-negative check, `ENUM` → `TEXT` + `CHECK`, `DATETIME` →
-`TIMESTAMP`, `JSON` → `JSONB`, MySQL's `JSON_SCHEMA_VALID` → equivalent `jsonb`
-checks, and the MySQL cleanup `EVENT` → an APScheduler job in `admin.py`.
+In Render, set `host`, `port`, `db`, `admin`, `password` and `sslmode=require` for
+the PostgreSQL service; `student`/`stud_pwd` are the `stud` role credentials.
 
 **Why `stud` as a user?**
 - `stud` — used by the student app. Can only read data and submit test answers. Cannot delete anything or change other schemas.
@@ -606,6 +588,27 @@ python3 admin.py
 # → http://localhost:5002
 ```
 
+### 5. Local testing (use localhost instead of the live URL)
+
+By default the app points at `https://iste-ws2k.onrender.com`. For local testing,
+change **only** the values below, then change them back before deploying:
+
+| File | Where | Change from | Change to |
+|------|-------|-------------|-----------|
+| `capacitor.config.json` | `server.url` | `https://iste-ws2k.onrender.com` | `http://localhost:5000` |
+| `capacitor.config.json` | `server.allowNavigation[0]` | `iste-ws2k.onrender.com` | `localhost:5000` |
+| `student.py` | `CORS(app, origins=[...])` | already allows both URLs | no change needed |
+| `index.html` | `<link rel="preconnect" ...>` and `const BASE = "..."` | `https://iste-ws2k.onrender.com` | `http://localhost:5000` |
+| `dashboard.html` | `<link rel="preconnect" ...>` and `const BASE = "..."` | `https://iste-ws2k.onrender.com` | `http://localhost:5000` |
+| `test.html` | `<link rel="preconnect" ...>` and `const BASE = "..."` | `https://iste-ws2k.onrender.com` | `http://localhost:5000` |
+
+Use `http`, not `https`: the local student app runs plain HTTP on port 5000, so
+an `https://localhost:5000` request hangs and the dashboard shows timeouts and
+blank history. After editing `capacitor.config.json`, run `npx cap sync android`
+and rebuild the APK in Android Studio. Change every value back before deploying.
+(Browser testing works without a rebuild; the APK only needs one when
+`server.url` or native plugin versions change.)
+
 ---
 
 ## Database Schema
@@ -643,7 +646,8 @@ student_submissions      -- graded attempts
   detailed_log JSONB          -- per-question: {score, time, response}
 
 sent_notifications       -- tracks sent reminders (dedup)
-push_queue               -- pending push notifications (PENDING → SENT)
+push_queue               -- admin-scheduled pushes (PENDING → SENT)
+notification_dismissals  -- per-user, permanent dismissal of a scheduled push
 ```
 
 ### Answer JSON Formats
@@ -736,9 +740,11 @@ setup_cap.bat
 
 ## Deployment (Render)
 
+Each app runs as its own process/service:
+
 ```bash
-# Only student.py runs on Render (port 5000)
-python3 student.py
+python3 student.py   # student portal  → port 5000
+python3 admin.py     # admin dashboard → port 5002
 ```
 
 ### CORS Whitelist
@@ -746,10 +752,12 @@ python3 student.py
 ```python
 CORS(app, origins=[
     "https://iste-ws2k.onrender.com",
-    "http://localhost:5000",
-    "http://localhost:5002",
     "capacitor://localhost",
-    "http://localhost"
+    "capacitor://app.local",
+    "https://app.local",
+    "http://localhost",
+    "http://localhost:5000",
+    "null"
 ])
 ```
 

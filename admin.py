@@ -1,12 +1,13 @@
 import json
 import os
+import warnings
 import firebase_admin
 import jwt
 import pandas as pd
 import psycopg2
 import pytz
 from psycopg2.extras import RealDictCursor
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from functools import wraps
 from threading import Thread, Lock
 from argon2 import PasswordHasher
@@ -63,6 +64,9 @@ admin_pool = PooledDB(
     password=os.environ["password"],
     database=os.environ["db"],
     sslmode=os.environ.get("sslmode", "require"),
+    # The app writes IST wall-clock times into TIMESTAMP columns. Make NOW()
+    # return IST too, otherwise comparisons like scheduled_at <= NOW() are 5.5h off.
+    options="-c timezone=Asia/Kolkata",
 )
 
 def get_admin_conn():
@@ -80,7 +84,7 @@ def make_token(uid, is_admin=False):
     payload = {
         "user_id": uid,
         "is_admin": is_admin,
-        "exp": datetime.now(timezone.utc) + timedelta(days=16)
+        "exp": datetime.now(IST) + timedelta(days=16)
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGO)
 
@@ -709,33 +713,46 @@ def process_push_queue():
 
         invalid_tokens = []
         for push in pending_pushes:
-            for i in range(0, len(tokens), 500):
-                chunk = tokens[i:i+500]
-                message = messaging.MulticastMessage(
-                    notification=messaging.Notification(
-                        title=push['title'],
-                        body=push['body'],
-                    ),
-                    data={
-                        "assessment_id": str(push['assessment_id']),
-                        "click_action": "FLUTTER_NOTIFICATION_CLICK"
-                    },
-                    tokens=chunk,
-                    android=messaging.AndroidConfig(
-                        priority='high',
-                        notification=messaging.AndroidNotification(
-                            channel_id='assessment_channel',
-                            priority='max',
-                            default_vibrate_timings=True,
-                            default_sound=True
-                        )
-                    ),
-                    apns=messaging.APNSConfig(
-                        payload=messaging.APNSPayload(
-                            aps=messaging.Aps(sound='default', badge=1, content_available=True)
+            # firebase-admin sends one HTTP request per token in parallel; the
+            # default connection pool (used for oauth2 token refresh) is 10.
+            # Keep each batch <= 10 to avoid pool exhaustion warnings.
+            for i in range(0, len(tokens), 10):
+                chunk = tokens[i:i+10]
+                with warnings.catch_warnings():
+                    # firebase-admin suggests MulticastMessage.fids, but our stored
+                    # values are FCM registration tokens (client messaging.getToken()).
+                    # They must be sent as `token`; `fid` is a Firebase Installation ID
+                    # and would not deliver to these devices.
+                    warnings.filterwarnings(
+                        "ignore",
+                        message="MulticastMessage.tokens is deprecated.*",
+                        category=DeprecationWarning,
+                    )
+                    message = messaging.MulticastMessage(
+                        notification=messaging.Notification(
+                            title=push['title'],
+                            body=push['body'],
+                        ),
+                        data={
+                            "assessment_id": str(push['assessment_id']),
+                            "click_action": "FLUTTER_NOTIFICATION_CLICK"
+                        },
+                        tokens=chunk,
+                        android=messaging.AndroidConfig(
+                            priority='high',
+                            notification=messaging.AndroidNotification(
+                                channel_id='assessment_channel',
+                                priority='max',
+                                default_vibrate_timings=True,
+                                default_sound=True
+                            )
+                        ),
+                        apns=messaging.APNSConfig(
+                            payload=messaging.APNSPayload(
+                                aps=messaging.Aps(sound='default', badge=1, content_available=True)
+                            )
                         )
                     )
-                )
                 response = messaging.send_each_for_multicast(message)
                 for idx, resp in enumerate(response.responses):
                     if not resp.success and resp.exception and hasattr(resp.exception, 'code') and resp.exception.code in ('messaging/registration-token-not-registered', 'messaging/invalid-registration-token'):

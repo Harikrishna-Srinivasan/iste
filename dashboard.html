@@ -263,6 +263,18 @@
         let currentHistoryData = [];
         let historyLimit = 10;
         let toastTimeout = null;
+        let currentPushId = null;
+
+        // Server timestamps without an offset are IST wall-clock values; mark them
+        // as +05:30 so the browser converts them correctly on any device.
+        function istDate(value) {
+            if (value == null || value === '') return null;
+            if (value instanceof Date) return value;
+            let s = String(value).trim();
+            const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(s);
+            if (!hasZone) { s = s.replace(' ', 'T'); if (s.endsWith('T')) return null; s += '+05:30'; }
+            return new Date(s);
+        }
 
         const cleanNum = (num) => Number(parseFloat(num).toFixed(2));
         function formatTime(sec) {
@@ -337,8 +349,8 @@
 
             assessmentsToTrack = assessments.map(a => ({
                 id: a.id,
-                start_at: new Date(a.start_at).getTime(),
-                end_at: new Date(a.end_at).getTime(),
+                start_at: istDate(a.start_at)?.getTime(),
+                end_at: istDate(a.end_at)?.getTime(),
                 is_attempted: a.is_attempted
             }));
 
@@ -348,8 +360,8 @@
             }
 
             container.innerHTML = assessments.map((a) => {
-                const sTime = a.start_at ? new Date(a.start_at) : null;
-                const eTime = a.end_at ? new Date(a.end_at) : null;
+                const sTime = a.start_at ? istDate(a.start_at) : null;
+                const eTime = a.end_at ? istDate(a.end_at) : null;
                 const sStr = sTime ? sTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--:--';
                 const eStr = eTime ? eTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--:--';
                 if (a.is_attempted) {
@@ -372,8 +384,8 @@
 
             assessments.forEach(ass => {
                 if (ass.is_attempted) return;
-                const startTime = new Date(ass.start_at);
-                const untilTime = new Date(ass.end_at);
+                const startTime = istDate(ass.start_at);
+                const untilTime = istDate(ass.end_at);
 
                 const tEl = document.getElementById(`test-time-${ass.id}`);
                 const uEl = document.getElementById(`until-time-${ass.id}`);
@@ -390,7 +402,7 @@
             let scoreDisplay = '';
             let statusColor = '#999';
             let subStatus = '';
-            const untilDate = new Date(h.end_at);
+            const untilDate = istDate(h.end_at);
             const deadlineDate = new Date(untilDate.getTime() + (h.total_duration || 60) * 60000);
             const deadlineStr = deadlineDate.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
             const pct = maxMarks > 0 ? (h.total_score / maxMarks) * 100 : 0;
@@ -669,9 +681,19 @@
             }
         }
         window.manualRefreshDashboard = async function () {
-            await loadActiveAssessments();
-            await loadHistory();
-            await checkPendingNotifications();
+            const btn = document.getElementById('manualRefreshBtn');
+            if (btn) btn.disabled = true;
+            try {
+                // Same work as a full page reload, so no Ctrl+R is needed.
+                await Promise.allSettled([
+                    loadActiveAssessments(),
+                    loadHistory(),
+                    checkPendingNotifications(),
+                    checkStudentMessages()
+                ]);
+            } finally {
+                if (btn) btn.disabled = false;
+            }
         };
 
         if (window.Capacitor && Capacitor.isPluginAvailable('PushNotifications')) {
@@ -727,24 +749,22 @@
                 const res = await fetch(`${BASE}/get_pending_notifications?t=${Date.now()}`, { credentials: "include", cache: "no-store" });
                 if (!res.ok) return;
                 const pending = await res.json();
-                for (const notif of pending) {
-                    let msg = `Assessment '${notif.title}' has been scheduled.`;
-                    if (notif.milestone === 'STARTED') msg = `Assessment '${notif.title}' is starting now!`;
-                    else if (notif.milestone.startsWith('REMINDER_')) msg = `Starts in ${notif.milestone.split('_')[1]} mins.`;
+                // Show one at a time; the rest appear on the next check once this
+                // one has been dismissed. Nothing is acked until dismissal.
+                if (pending.length) {
+                    const notif = pending[0];
+                    const title = notif.title || "Notification";
+                    const body = notif.body || "";
 
-                    showInAppToast("Assessment Update", msg, notif.assessment_id);
-                    if (Notification.permission === 'granted') new Notification("Assessment Update", { body: msg, tag: 'a_' + notif.assessment_id });
-
-                    await fetch(`${BASE}/ack_notification`, {
-                        method: "POST", headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ assessment_id: notif.assessment_id, milestone: notif.milestone }), credentials: "include"
-                    });
+                    showInAppToast(title, body, notif.assessment_id, notif.push_id);
+                    if (Notification.permission === 'granted') new Notification(title, { body, tag: 'push_' + notif.push_id });
                 }
             } catch (e) { console.error("Sync Error", e); }
         }
 
-        function showInAppToast(title, body, aid) {
+        function showInAppToast(title, body, aid, pushId) {
             if (toastTimeout) clearTimeout(toastTimeout);
+            currentPushId = pushId || null;
             const toast = document.getElementById('notification-toast');
             document.getElementById('toast-title').innerText = title;
             document.getElementById('toast-body').innerText = body;
@@ -754,7 +774,23 @@
             toastTimeout = setTimeout(closeToast, 7000);
         }
 
-        function closeToast() { document.getElementById('notification-toast').style.display = 'none'; }
+        async function closeToast() {
+            document.getElementById('notification-toast').style.display = 'none';
+            if (currentPushId) {
+                const pushId = currentPushId;
+                currentPushId = null;
+                try {
+                    const res = await fetch(`${BASE}/ack_notification`, {
+                        method: "POST", headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ push_id: pushId }), credentials: "include"
+                    });
+                    // Show the next queued notification right away instead of
+                    // waiting for the next poll. Only after a confirmed ack,
+                    // otherwise the same toast would loop forever.
+                    if (res.ok) checkPendingNotifications();
+                } catch (e) { console.error("Dismiss failed", e); }
+            }
+        }
 
         function dismissNotifBanner() {
             document.getElementById('notif-permission-banner').style.display = 'none';
@@ -807,12 +843,12 @@
                 if (unread.length > 0) {
                     const latest = unread[0];
                     showInAppToast(latest.title || "New Message", latest.body || "", null);
-                    for (const m of unread) {
-                        await fetch(`${BASE}/student/messages/read`, {
-                            method: "POST", headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ id: m.id }), credentials: "include"
-                        });
-                    }
+                    // Mark only the message that was actually shown as read;
+                    // the rest stay unread and appear one at a time.
+                    await fetch(`${BASE}/student/messages/read`, {
+                        method: "POST", headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ id: latest.id }), credentials: "include"
+                    });
                 }
             } catch (e) {}
         }
@@ -834,7 +870,7 @@
             }, 16000);
             setInterval(() => {
                 checkPendingNotifications();
-            }, 16000);
+            }, 60000);
             setInterval(() => {
                 checkStudentMessages();
             }, 16000);
