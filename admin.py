@@ -791,11 +791,15 @@ scheduler.add_job(
 
 
 def _cleanup_old_notifications():
-    """Replaces the MySQL EVENT that purged old notification rows hourly."""
+    """Replaces the MySQL EVENT; also prunes old delivered messages/pushes."""
     conn = get_admin_conn()
     cur = conn.cursor()
     try:
         cur.execute("DELETE FROM sent_notifications WHERE sent_at < NOW() - INTERVAL '1 day'")
+        cur.execute("DELETE FROM student_messages WHERE created_at < NOW() - INTERVAL '30 days'")
+        # CASCADE also removes notification_dismissals referencing these pushes.
+        cur.execute("DELETE FROM push_queue WHERE status = 'SENT' "
+                    "AND created_at < NOW() - INTERVAL '30 days'")
     finally:
         cur.close()
         conn.close()

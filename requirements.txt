@@ -2,7 +2,6 @@ pandas
 openpyxl
 flask
 flask-cors
-flask-session
 psycopg2-binary
 dbutils
 pyjwt
