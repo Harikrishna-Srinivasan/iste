@@ -56,7 +56,8 @@ def _pg_connect(**kwargs):
 
 admin_pool = PooledDB(
     creator=_pg_connect,
-    maxconnections=10,
+    maxconnections=5,
+    maxcached=3,
     blocking=True,
     host=os.environ["host"],
     port=int(os.environ["port"]),

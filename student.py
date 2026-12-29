@@ -81,8 +81,11 @@ def _pg_connect(**kwargs):
 
 student_pool = PooledDB(
     creator=_pg_connect,
-    maxconnections=50,
-    maxcached=20,
+    # Aiven free plan allows only 20 server connections; 64 Waitress threads
+    # rarely hold DB connections concurrently. Keep the pool small to save RAM
+    # and avoid exhausting or churning connections.
+    maxconnections=12,
+    maxcached=6,
     blocking=True,
     host=os.environ["host"],
     port=int(os.environ["port"]),
