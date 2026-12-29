@@ -808,7 +808,7 @@ def _cleanup_old_notifications():
 scheduler.add_job(
     func=_cleanup_old_notifications,
     trigger='interval',
-    hours=1,
+    hours=24,
     id='cleanup_old_notifications',
     replace_existing=True,
     max_instances=1
