@@ -769,7 +769,9 @@ def get_student_messages():
     conn = get_student_conn()
     cur = conn.cursor(cursor_factory=RealDictCursor)
     try:
-        cur.execute("SELECT id, title, body, is_read, created_at FROM student_messages WHERE created_at <= NOW() ORDER BY created_at DESC LIMIT 50")
+        # No `created_at <= NOW()` filter: older rows were stored in UTC while
+        # NOW() is IST, which hid them. Messages are only created when sent.
+        cur.execute("SELECT id, title, body, is_read, created_at FROM student_messages ORDER BY created_at DESC LIMIT 50")
         messages = cur.fetchall()
         return jsonify(messages)
     finally:
