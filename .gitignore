@@ -3,8 +3,7 @@
 node_modules/
 
 # Environment / Secrets
-.env
-.env.local
+.*
 *.env.*
 *.jks
 iste*.json
@@ -12,9 +11,11 @@ iste*.json
 # Logs
 *.log
 
+# Exclude GitHub Actions workflow
+!.github
+
 # Uploaded images
-uploads/*
-!uploads/.gitkeep
+uploads
 
 # Temporary files
 *.tmp
