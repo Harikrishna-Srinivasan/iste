@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>ISTE Online Test Environment</title>
     <link rel="icon" type="image/png" href="/iste.png">
     <link rel="preconnect" href="https://iste-ws2k.onrender.com">
@@ -51,8 +51,8 @@
             pointer-events: none;
             z-index: 9999;
             background:
-                repeating-linear-gradient(45deg, transparent, transparent 2px, rgba(0,0,0,0.04) 2px, rgba(0,0,0,0.04) 3px),
-                repeating-linear-gradient(-45deg, transparent, transparent 2px, rgba(0,0,0,0.04) 2px, rgba(0,0,0,0.04) 3px);
+                repeating-linear-gradient(45deg, transparent, transparent 2px, rgba(0,0,0,0.02) 2px, rgba(0,0,0,0.02) 3px),
+                repeating-linear-gradient(-45deg, transparent, transparent 2px, rgba(0,0,0,0.02) 2px, rgba(0,0,0,0.02) 3px);
             animation: moireShift 0.1s infinite alternate;
         }
 
@@ -62,6 +62,22 @@
         }
 
         * { box-sizing: border-box; font-family: 'Segoe UI', sans-serif; margin: 0; padding: 0; }
+
+        /* Very light register-number watermark tiled across the exam screen. */
+        .watermark-layer { position: fixed; inset: 0; pointer-events: none; z-index: 98; background-repeat: repeat; }
+        .fs-gate {
+            position: fixed; inset: 0; z-index: 9999; background: rgba(15, 23, 42, 0.96);
+            color: #fff; display: flex; align-items: center; justify-content: center;
+            text-align: center; padding: 24px;
+        }
+        .fs-gate.hidden { display: none; }
+        .fs-gate-card { max-width: 420px; background: #1e293b; padding: 32px; border-radius: 16px; border: 1px solid #334155; }
+        .fs-gate-card h2 { margin-bottom: 10px; font-size: 20px; }
+        .fs-gate-card p { font-size: 14px; color: #cbd5e1; }
+        .fs-gate-btn {
+            margin-top: 20px; padding: 14px 26px; border: none; border-radius: 8px;
+            background: var(--iste-red); color: #fff; font-size: 15px; font-weight: bold; cursor: pointer;
+        }
 
         .app-bar {
             background: #e8eaed; color: var(--text-main); padding: 12px 16px;
@@ -158,6 +174,23 @@
 </head>
 <body id="body-main">
     <div class="anti-lens-overlay"></div>
+    <div id="watermark-layer" class="watermark-layer" aria-hidden="true"></div>
+
+    <div id="fs-gate" class="fs-gate">
+        <div class="fs-gate-card">
+            <h2>⛶ Full Screen Required</h2>
+            <p id="fs-gate-msg">This assessment must be taken in full-screen mode.</p>
+            <p style="font-size:12px; color:#94a3b8; margin-top:6px;">Press Enter or F to continue</p>
+            <button id="fs-gate-btn" class="fs-gate-btn" onclick="enterFullscreenAndStart()">Enter Full Screen &amp; Start Test</button>
+        </div>
+    </div>
+
+    <div id="resize-gate" class="fs-gate hidden">
+        <div class="fs-gate-card">
+            <h2 id="resize-gate-title">⛶ Screen Size Cannot Be Reduced</h2>
+            <p id="resize-gate-msg">Do not shrink the window during the test. Restore the original full-screen size to continue.</p>
+        </div>
+    </div>
 
     <header class="app-bar" style="flex-wrap:wrap; padding:8px 16px;">
         <h2 id="test-header-title" style="margin:0; font-size:16px;">Loading Assessment...</h2>
@@ -190,6 +223,126 @@
 
     <script>
         const BASE = "https://iste-ws2k.onrender.com";
+        const REG_NO = "{{ user.reg_no }}";
+
+        function setupWatermark() {
+            // Diagonal tiled register-number watermark in very light gray, slightly bolder.
+            const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="280" height="150">`
+                + `<text x="6" y="86" transform="rotate(-25 6 86)" fill="#000" fill-opacity="0.065" `
+                + `font-family="Segoe UI, sans-serif" font-size="19" font-weight="800">${REG_NO}</text></svg>`;
+            document.getElementById('watermark-layer').style.backgroundImage =
+                `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+        }
+
+        let examStarted = false;
+        let baselineW = 0, baselineH = 0, baselineDpr = 1, baselineDeviceW = 0, baselineDeviceH = 0;
+        const ZOOM_MIN = 1.0, ZOOM_MAX = 1.25, ZOOM_TOL = 0.005;
+
+        // Browser zoom scales CSS pixels and devicePixelRatio together, so viewport size in
+        // *device* pixels stays constant for proportional zoom-in/out. A physical window
+        // reduction shrinks device pixels while devicePixelRatio stays unchanged.
+        function updateResizeGate() {
+            const fsGate = document.getElementById('fs-gate');
+            const gate = document.getElementById('resize-gate');
+            if (!examStarted || !baselineDeviceW || !fsGate.classList.contains('hidden')) {
+                gate.classList.add('hidden');
+                return;
+            }
+            const dpr = window.devicePixelRatio || 1;
+            const zoom = dpr / baselineDpr;
+            const shrunk = window.innerWidth * dpr < baselineDeviceW * 0.98
+                || window.innerHeight * dpr < baselineDeviceH * 0.98;
+            const zoomOutOfRange = zoom > ZOOM_MAX + ZOOM_TOL || zoom < ZOOM_MIN - ZOOM_TOL;
+            if (!shrunk && !zoomOutOfRange) {
+                gate.classList.add('hidden');
+                return;
+            }
+            document.getElementById('resize-gate-title').innerText = zoomOutOfRange
+                ? '🔍 Zoom Must Stay Between 100% and 125%'
+                : '⛶ Screen Size Cannot Be Reduced';
+            document.getElementById('resize-gate-msg').innerText = zoomOutOfRange
+                ? 'Use Ctrl + / - only within 100%–125% zoom. Restore allowed zoom to continue.'
+                : 'Do not shrink the window during the test. Restore the original full-screen size to continue.';
+            gate.classList.remove('hidden');
+        }
+
+        function isFullscreen() {
+            return !!(document.fullscreenElement || document.webkitFullscreenElement);
+        }
+        function requestFs() {
+            if (isFullscreen()) return Promise.resolve();
+            const el = document.documentElement;
+            const req = el.requestFullscreen || el.webkitRequestFullscreen;
+            if (!req) return Promise.resolve();
+            try {
+                const result = req.call(el);
+                return result && typeof result.catch === 'function' ? result : Promise.resolve();
+            } catch (e) { return Promise.reject(e); }
+        }
+        function showFsGate(message) {
+            document.getElementById('fs-gate-msg').textContent = message;
+            document.getElementById('fs-gate-btn').textContent = 'Enter Full Screen & Continue';
+            document.getElementById('fs-gate').classList.remove('hidden');
+        }
+        function enterFullscreenAndStart() {
+            requestFs().then(() => {
+                if (!isFullscreen()) {
+                    showFsGate('Full screen is required. Please allow it in your browser.');
+                    return;
+                }
+                document.getElementById('fs-gate').classList.add('hidden');
+                if (!examStarted) {
+                    // Lock the original full-screen viewport in device pixels; zoom up to 125% is allowed.
+                    baselineW = window.innerWidth;
+                    baselineH = window.innerHeight;
+                    baselineDpr = window.devicePixelRatio || 1;
+                    baselineDeviceW = baselineW * baselineDpr;
+                    baselineDeviceH = baselineH * baselineDpr;
+                    examStarted = true;
+                    startGlobalTimer();
+                    startServerHeartbeat();
+                }
+            }).catch(() => {
+                showFsGate('Full screen could not be enabled. Please allow it and tap again.');
+            });
+        }
+        // When the full-screen gate is visible, Enter or F re-enters full screen.
+        document.addEventListener('keydown', (e) => {
+            if (document.getElementById('fs-gate').classList.contains('hidden')) return;
+            if (e.key === 'Enter' || e.key.toLowerCase() === 'f') {
+                e.preventDefault();
+                enterFullscreenAndStart();
+            }
+        });
+        // Mandatory full screen: if the browser exits it, block the exam until re-entered.
+        document.addEventListener('fullscreenchange', () => {
+            if (!isFullscreen() && examStarted) {
+                showFsGate('Exiting full screen is not allowed during the test. Tap to return.');
+            }
+        });
+        document.addEventListener('webkitfullscreenchange', () => {
+            if (!isFullscreen() && examStarted) {
+                showFsGate('Exiting full screen is not allowed during the test. Tap to return.');
+            }
+        });
+        const blockedKeys = new Set(['F8', 'F9', 'F10', 'F11', 'F12']);
+        document.addEventListener('keydown', (e) => {
+            const k = e.key.toLowerCase();
+            const mod = e.ctrlKey || e.metaKey;
+            const devtoolsCombo =
+                (e.ctrlKey && e.shiftKey && ['i', 'j', 'c', 'k', 'm', 'p', 'f', 'q'].includes(k))
+                || (e.ctrlKey && e.altKey && ['i', 'j'].includes(k))
+                || (e.metaKey && e.altKey && ['i', 'j'].includes(k))
+                || (mod && ['u', '0'].includes(k))
+                || (e.ctrlKey && k === '\\');
+            if (blockedKeys.has(e.key) || devtoolsCombo || (e.key === 'Escape' && !isFullscreen())) {
+                e.preventDefault();
+            }
+        }, true);
+
+        setInterval(updateResizeGate, 1000);
+        window.addEventListener('resize', updateResizeGate);
+
         document.addEventListener('mousedown', e => {
             const tag = e.target.tagName.toLowerCase();
             const allowedTags = ['input', 'button', 'label', 'textarea', 'span'];
@@ -222,34 +375,137 @@
         };
         let timers = { global: null, q: null };
 
+        // Encrypted local vault: both timing state and answers (plus cached assessment)
+        // are stored as one AES-GCM sealed blob bound to this student and assessment.
+        // Any modification to the stored ciphertext/IV fails authentication and is refused.
+        const VAULT_PREFIX = 'iste_test_vault_';
+        let cachedAssessmentInfo = null;
+        let vaultKey = null;
+        let vaultKeyFor = null;
+        let saveSeq = 0;
+
+        function toB64(buf) {
+            return btoa(String.fromCharCode(...new Uint8Array(buf)));
+        }
+        function fromB64(text) {
+            return Uint8Array.from(atob(text), c => c.charCodeAt(0));
+        }
+        async function getVaultKey(id) {
+            if (vaultKey && vaultKeyFor === id) return vaultKey;
+            const material = `iste-exam-vault-v1|${REG_NO}|${id}`;
+            const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material));
+            vaultKey = await crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+            vaultKeyFor = id;
+            return vaultKey;
+        }
+        async function sealVault(id, payload) {
+            const key = await getVaultKey(id);
+            const iv = crypto.getRandomValues(new Uint8Array(12));
+            const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key,
+                new TextEncoder().encode(JSON.stringify(payload)));
+            return { v: 1, iv: toB64(iv), ct: toB64(ct) };
+        }
+        async function openVault(id) {
+            const raw = localStorage.getItem(VAULT_PREFIX + id);
+            if (!raw) return null;
+            const blob = JSON.parse(raw);
+            if (!blob || blob.v !== 1 || !blob.iv || !blob.ct) throw new Error('Invalid vault');
+            const key = await getVaultKey(id);
+            const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(blob.iv) },
+                key, fromB64(blob.ct));
+            return JSON.parse(new TextDecoder().decode(plain));
+        }
+        async function getCachedAssessment(id) {
+            if (!id) return null;
+            try {
+                const vault = await openVault(id);
+                return vault && vault.assessment ? vault.assessment : null;
+            } catch (e) { return null; } // tampered or unreadable: never use unverified data
+        }
+        function setCachedAssessmentInfo(id, active, questions) {
+            cachedAssessmentInfo = { id, active, questions, savedAt: Date.now() };
+            try { localStorage.setItem('iste_last_assessment_id', String(id)); } catch (e) {}
+        }
+        function clearLocalAssessment(id) {
+            try {
+                localStorage.removeItem(VAULT_PREFIX + id);
+                localStorage.removeItem('iste_test_state_' + id); // legacy plaintext cleanup
+                localStorage.removeItem('iste_test_assessment_' + id);
+                if (localStorage.getItem('iste_last_assessment_id') === String(id)) {
+                    localStorage.removeItem('iste_last_assessment_id');
+                }
+                sessionStorage.removeItem('joining_assessment_id');
+            } catch (e) {}
+            if (!id || assessmentId === id) {
+                vaultKey = null;
+                vaultKeyFor = null;
+                cachedAssessmentInfo = null;
+                saveSeq++;
+            }
+        }
+
         async function initTest() {
             try {
-                const targetId = sessionStorage.getItem('joining_assessment_id');
-                const activeRes = await fetch(`${BASE}/student/active?t=${Date.now()}`, { credentials: "include", cache: "no-store" });
-                if (!activeRes.ok) throw new Error("No active assessments");
-                const activeList = await activeRes.json();
+                const targetId = sessionStorage.getItem('joining_assessment_id')
+                    || localStorage.getItem('iste_last_assessment_id');
+                let activeList = [];
+                try {
+                    const activeRes = await fetch(`${BASE}/student/active?t=${Date.now()}`, { credentials: "include", cache: "no-store" });
+                    if (activeRes.ok) activeList = await activeRes.json();
+                } catch (e) {}
 
-                let active = null;
-                if (targetId) active = activeList.find(a => a.id == targetId);
-                if (!active && activeList.length > 0) active = activeList[0];
+                // Only restore cached data after its AES-GCM authentication passes.
+                let verifiedVault = null;
+                let vaultId = targetId;
+                cachedAssessmentInfo = null;
+                if (vaultId) {
+                    try { verifiedVault = await openVault(vaultId); }
+                    catch (e) {
+                        clearLocalAssessment(vaultId);
+                        console.warn('Saved exam data failed integrity check and was discarded.');
+                    }
+                }
 
-                if (!active) throw new Error("No available test found");
+                let active = targetId ? activeList.find(a => a.id == targetId) : null;
+                if (!active && verifiedVault && verifiedVault.assessment) {
+                    active = verifiedVault.assessment.active;
+                } else if (!active) {
+                    active = activeList[0];
+                    if (active) {
+                        try { verifiedVault = await openVault(active.id); }
+                        catch (e) { clearLocalAssessment(active.id); verifiedVault = null; }
+                    }
+                }
+                if (!active) throw new Error("No available test found — reconnect and try again.");
                 assessmentId = active.id;
+                sessionStorage.setItem('joining_assessment_id', String(assessmentId));
 
                 const typeStr = active.type ? (active.type.charAt(0).toUpperCase() + active.type.slice(1).toLowerCase()) : 'Assessment';
                 const displayTitle = active.series_no ? `${typeStr} ${active.series_no}: ${active.title}` : `${typeStr}: ${active.title}`;
                 document.getElementById('test-header-title').innerText = displayTitle;
-                const qRes = await fetch(`${BASE}/student/questions/${assessmentId}`, { credentials: "include" });
-                const rawData = await qRes.json();
 
-                if (rawData.error) {
-                    alert(rawData.error);
-                    window.location.href = `${BASE}/dashboard`;
-                    return;
+                let questions = null;
+                let serverState = null;
+                try {
+                    const qRes = await fetch(`${BASE}/student/questions/${assessmentId}`, { credentials: "include", cache: "no-store" });
+                    if (qRes.ok) {
+                        const rawData = await qRes.json();
+                        if (rawData.error) {
+                            clearLocalAssessment(assessmentId);
+                            alert(rawData.error);
+                            window.location.href = `${BASE}/dashboard`;
+                            return;
+                        }
+                        questions = rawData.questions || rawData;
+                        serverState = rawData.server_state || null;
+                        setCachedAssessmentInfo(assessmentId, active, questions);
+                    }
+                } catch (e) {}
+                if (!questions && verifiedVault && verifiedVault.assessment && Array.isArray(verifiedVault.assessment.questions)) {
+                    questions = verifiedVault.assessment.questions;
+                    if (!cachedAssessmentInfo) cachedAssessmentInfo = verifiedVault.assessment;
                 }
-
-                const questions = rawData.questions || rawData;
-                const serverState = rawData.server_state || null;
+                if (!questions) throw new Error("Could not load questions — reconnect and try again.");
 
                 testData = questions.map(q => ({
                     id: q.id,
@@ -262,26 +518,34 @@
                     option_images: q.option_images || null
                 }));
 
-                const saved = localStorage.getItem('iste_test_state_' + assessmentId);
-                if (serverState) {
+                // Verified local vault wins for Save & Next progress (answers, index, per-question time);
+                // server remaining time is used as an upper bound so the deadline cannot drift.
+                const saved = verifiedVault ? verifiedVault.state : null;
+                const serverResponses = (serverState && serverState.responses) || {};
+                if (saved) {
+                    state = saved;
+                    state.responses = Object.assign({}, serverResponses, state.responses || {});
+                    if (!Array.isArray(state.visited)) state.visited = [];
+                    if (!Array.isArray(state.qTimeSpent) || state.qTimeRemaining) {
+                        state.qTimeSpent = new Array(testData.length).fill(0);
+                        delete state.qTimeRemaining;
+                    }
+                    const serverLeft = serverState ? serverState.remaining_sec : null;
+                    const vaultLeft = state.absoluteEndTime
+                        ? Math.max(0, Math.floor((state.absoluteEndTime - Date.now()) / 1000)) : null;
+                    const left = (serverLeft != null && vaultLeft != null) ? Math.min(serverLeft, vaultLeft)
+                        : (vaultLeft != null ? vaultLeft : serverLeft);
+                    if (left != null) {
+                        state.timeLeft = left;
+                        state.absoluteEndTime = Date.now() + (left * 1000);
+                    }
+                } else if (serverState) {
                     state.idx = 0;
-                    state.responses = serverState.responses || {};
+                    state.responses = serverResponses;
                     state.visited = [];
                     state.qTimeSpent = new Array(testData.length).fill(0);
                     state.timeLeft = serverState.remaining_sec;
                     state.absoluteEndTime = Date.now() + (serverState.remaining_sec * 1000);
-                } else if (saved) {
-                    state = JSON.parse(saved);
-                    if (!state.visited) state.visited = [];
-
-                    if (!state.qTimeSpent || state.qTimeRemaining) {
-                        state.qTimeSpent = state.qTimeSpent || new Array(testData.length).fill(0);
-                        delete state.qTimeRemaining;
-                    }
-
-                    if (state.absoluteEndTime) {
-                        state.timeLeft = Math.max(0, Math.floor((state.absoluteEndTime - Date.now()) / 1000));
-                    }
                 } else {
                     state.idx = 0;
                     state.responses = {};
@@ -290,11 +554,14 @@
                     state.timeLeft = (active.total_duration || 60) * 60 + 15;
                     state.absoluteEndTime = Date.now() + (state.timeLeft * 1000);
                 }
-
+                await saveLocal();
                 initPalette();
                 renderQuestion();
-                startGlobalTimer();
-                startServerHeartbeat();
+                // Timers start only after the mandatory full-screen gate is accepted.
+                if (examStarted) {
+                    startGlobalTimer();
+                    startServerHeartbeat();
+                }
             } catch (err) {
                 console.error(err);
                 document.getElementById('q-display').innerHTML = `<h2 style="color:var(--iste-red); text-align:center;">Error Loading Assessment: ${err.message}</h2>`;
@@ -321,7 +588,33 @@
         }
 
         function saveLocal() {
-            localStorage.setItem('iste_test_state_' + assessmentId, JSON.stringify(state));
+            if (!assessmentId) return Promise.resolve();
+            const id = assessmentId;
+            const seq = ++saveSeq;
+            const snapshot = JSON.parse(JSON.stringify(state));
+            const assessment = cachedAssessmentInfo;
+            return sealVault(id, { state: snapshot, assessment })
+                .then(blob => {
+                    if (seq === saveSeq && assessmentId === id) {
+                        localStorage.setItem(VAULT_PREFIX + id, JSON.stringify(blob));
+                    }
+                })
+                .catch(() => {});
+        }
+        function wipeAllLocalExamData() {
+            try {
+                Object.keys(localStorage).forEach(k => {
+                    if (k.startsWith(VAULT_PREFIX) || k.startsWith('iste_test_state_')
+                        || k.startsWith('iste_test_assessment_') || k === 'iste_last_assessment_id') {
+                        localStorage.removeItem(k);
+                    }
+                });
+                sessionStorage.removeItem('joining_assessment_id');
+            } catch (e) {}
+            vaultKey = null;
+            vaultKeyFor = null;
+            cachedAssessmentInfo = null;
+            saveSeq++;
         }
 
         let heartbeatInterval = null;
@@ -441,10 +734,11 @@
 
         function jumpTo(i) {
             state.idx = i;
+            saveLocal();
             renderQuestion();
         }
 
-        function saveAndNext(status) {
+        async function saveAndNext(status) {
             const q = testData[state.idx];
             let respObj = { status: status };
 
@@ -460,12 +754,14 @@
             }
 
             state.responses[q.id] = respObj;
-            moveToNext();
+            await moveToNext();
         }
 
-        function moveToNext() {
-            saveLocal();
+        async function moveToNext() {
+            // Seal the answer + current position before advancing so an immediate refresh restores it.
+            await saveLocal();
             state.idx = (state.idx + 1) % testData.length;
+            saveLocal();
             renderQuestion();
         }
 
@@ -484,6 +780,7 @@
             clearInterval(timers.global);
             clearInterval(timers.q);
             if (heartbeatInterval) clearInterval(heartbeatInterval);
+            examStarted = false;
 
             const timeMap = {};
             testData.forEach((q, i) => {
@@ -502,9 +799,10 @@
             });
 
             if (res.ok) {
-                localStorage.removeItem('iste_test_state_' + assessmentId);
+                // After submission/results: no vault, no keys, no encrypted data left behind.
+                wipeAllLocalExamData();
                 window.location.href = `${BASE}/dashboard`;
-            } else alert("Submission failed. Please check connection.");
+            } else alert("Submission failed. Your progress is saved locally — please retry.");
         }
 
         document.addEventListener('keypress', (e) => {
@@ -516,7 +814,10 @@
             }
         });
 
-        document.addEventListener('DOMContentLoaded', initTest);
+        document.addEventListener('DOMContentLoaded', () => {
+            setupWatermark();
+            initTest();
+        });
         window.addEventListener('pageshow', (e) => {
             if (e.persisted) initTest();
         });

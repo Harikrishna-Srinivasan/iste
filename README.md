@@ -43,7 +43,7 @@ That's it. Students will see the test on their dashboard and can start writing.
 
 ## Step 1: Log In
 
-1. Open your browser and go to [https://iste-s3dr.onrender.com/](https://iste-s3dr.onrender.com/)
+1. Open the [ISTE portal](https://iste-ws2k.onrender.com/)
 2. Enter the **Admin Username** and **Admin Password**, then click **Log In**
 3. You will see a **CAPTCHA** (twisted letters/numbers in a picture)
 4. Type the letters exactly as shown (it is case-sensitive — `A` and `a` are **NOT** the same)
@@ -256,6 +256,11 @@ Once your questions are in the bank, you can create a test:
 3. Or use the **"All Registered Students"** section to browse and export
 4. Click **"Download XLSX"** to export the list as an Excel file with columns: Reg. ID, Name, Year, Degree, Stream
 
+In per-question analysis, correct responses are green, incorrect responses are
+orange, incorrect responses that incur a negative score are red, and unattended
+questions are gray. MCQ/MSQ choices show the correct option and the student's
+selected option.
+
 > **Note:** Assessments conducted before a student registered will show as **"Missing"** with a score of **0** in the student's history. This is expected — the student was not yet registered when those assessments took place.
 
 ---
@@ -344,10 +349,11 @@ A: Assessments conducted before a student registered show as "Missing" with a sc
 
 - A countdown timer runs at the top of the screen
 - **When the timer reaches zero, the test auto-submits** — so make sure to save your answers before time runs out!
+- Full-screen mode is required to begin and resume. Browser zoom from 100% through 125% is allowed; reducing the actual screen/window size is blocked until restored.
 
 ### Crash Recovery
 
-If your browser crashes or you accidentally close the tab, don't worry. When you reopen the test, your previous answers are **automatically restored** from local storage.
+If your browser crashes or you accidentally close the tab, reopen the same assessment on the same device and browser. During the test, the assessment, answers, question position, and timing state are saved in an AES-GCM authenticated local vault. The browser verifies the vault before restoring it; unreadable or modified data is not used. The key is derived client-side, so this protects against accidental corruption, not a determined user inspecting or changing their own browser storage. Successful submission clears the local exam data.
 
 > [!CAUTION]
 > Your progress is saved **only on the device you started the test on**. If you log in from a different device, your previous answers will not be there. Also, the timer keeps running in the background even when the test tab is closed — so get back quickly!
@@ -356,7 +362,11 @@ If your browser crashes or you accidentally close the tab, don't worry. When you
 
 ## How to Use the Mobile App
 
-1. Download the APK: **[iste_beta.apk](https://github.com/Harikrishna-Srinivasan/iste/releases/download/v1.3-beta/iste_beta.apk)** (or browse all [releases](https://github.com/Harikrishna-Srinivasan/iste/releases))
+1. Download and install the Android APK: **[Download iste_beta.apk](https://github.com/Harikrishna-Srinivasan/iste/releases/download/v1.3-beta/iste_beta.apk)** (or browse all [releases](https://github.com/Harikrishna-Srinivasan/iste/releases)).
+
+   <p align="center">
+     <img src="android.jpg" width="320" alt="QR code for the ISTE Android app"/>
+   </p>
 2. Install it on your Android phone (you may need to enable "Install from unknown sources")
 3. Open the app and log in with the same credentials
 4. Allow notification alerts from ISTE so that you can receive **push notifications** for test reminders
@@ -385,8 +395,8 @@ If your browser crashes or you accidentally close the tab, don't worry. When you
 | Backend | Flask (Python 3.10+) | Two separate apps: student + admin |
 | WSGI Server | Waitress | 64 threads (student) / 8 (admin) |
 | Database | PostgreSQL 18 (Aiven Cloud) | Managed, with JSONB column support |
-| DB Driver | psycopg2-binary + DBUtils PooledDB | Connection pooling (50 student / 10 admin) |
-| Auth | JWT + Flask Sessions | Dual auth for Capacitor WebView compatibility |
+| DB Driver | psycopg2-binary + DBUtils PooledDB | Small pools: student 12 / admin 5 max connections |
+| Auth | JWT + signed Flask cookie sessions | Browser and Capacitor clients |
 | Password Hashing | Argon2 | Memory-hard, ASIC-resistant |
 | Push Notifications | FCM (`firebase-admin`) | Multicast to all registered devices |
 | Scheduler | APScheduler | BackgroundScheduler for timed alerts |
@@ -419,7 +429,7 @@ If your browser crashes or you accidentally close the tab, don't worry. When you
 │                     │                                 │
 │             ┌───────▼───────┐                         │
 │             │ PostgreSQL (Aiven) │                     │
-│             │ db: iste       │                         │
+│             │ db: defaultdb  │                         │
 │             └───────────────┘                         │
 └──────────────────────────────────────────────────────┘
 
@@ -438,7 +448,11 @@ If your browser crashes or you accidentally close the tab, don't worry. When you
 - **Two Flask apps, separate processes** — student app (`student.py`) runs on port 5000 with Waitress (64 threads), admin app (`admin.py`) runs on port 5002 with Waitress (8 threads). Different DB credentials for least privilege.
 - **No bundler** — all HTML files have inline CSS/JS, served as Jinja2 templates from the project root. No React/Vue/Webpack.
 - **Live WebView** — Capacitor loads `https://iste-ws2k.onrender.com` directly. No bundled assets. Updates are instant.
-- **Dual auth** — JWT token cookie (`SameSite=Lax`, 1-day expiry) for API fetch calls + Flask session for page loads. Required because Capacitor WebView breaks `SameSite=None`.
+- **JWT + Flask cookie sessions** — JWT cookies authorize protected APIs; Flask's signed cookie session supports page/login flows. `flask-session` is not used.
+- **IST time** — app/database sessions use `Asia/Kolkata` for scheduled assessments and notifications.
+- **Small connection pools** — up to 12 student and 5 admin database connections, within Aiven's 20-connection limit.
+- **Background push notifications** — `firebase-messaging-sw.js` is registered by the student dashboard for FCM background delivery.
+- **Notification cleanup** — old student messages and sent push-queue rows are purged by a daily scheduler after 30 days.
 - **No cache on API** — `Cache-Control: no-store` + `Surrogate-Control: no-store` on all JSON responses. Prevents CDN/browser caching.
 
 ---
@@ -467,6 +481,7 @@ iste/
 ├── test.html               # Live test environment (anti-cheat)
 ├── admin_login.html        # Admin login (canvas CAPTCHA)
 ├── admin.html              # Admin dashboard (all management tools)
+├── firebase-messaging-sw.js # Firebase background push service worker
 │
 ├── schema.sql              # PostgreSQL schema
 ├── sample_question_template.xlsx   # Downloadable Excel template
@@ -588,26 +603,26 @@ python3 admin.py
 # → http://localhost:5002
 ```
 
-### 5. Local testing (use localhost instead of the live URL)
+### 5. Local browser testing
 
-By default the app points at `https://iste-ws2k.onrender.com`. For local testing,
-change **only** the values below, then change them back before deploying:
+The app configuration points at `https://iste-ws2k.onrender.com`. To test the
+browser UI against locally running Flask apps, temporarily change the URL
+references below to `http://localhost:5000`, then restore the production URL.
+Keep test data separate from the production database.
 
 | File | Where | Change from | Change to |
 |------|-------|-------------|-----------|
 | `capacitor.config.json` | `server.url` | `https://iste-ws2k.onrender.com` | `http://localhost:5000` |
-| `capacitor.config.json` | `server.allowNavigation[0]` | `iste-ws2k.onrender.com` | `localhost:5000` |
+| `capacitor.config.json` | `server.allowNavigation` | `iste-ws2k.onrender.com` | `localhost:5000` |
 | `student.py` | `CORS(app, origins=[...])` | already allows both URLs | no change needed |
 | `index.html` | `<link rel="preconnect" ...>` and `const BASE = "..."` | `https://iste-ws2k.onrender.com` | `http://localhost:5000` |
 | `dashboard.html` | `<link rel="preconnect" ...>` and `const BASE = "..."` | `https://iste-ws2k.onrender.com` | `http://localhost:5000` |
 | `test.html` | `<link rel="preconnect" ...>` and `const BASE = "..."` | `https://iste-ws2k.onrender.com` | `http://localhost:5000` |
 
-Use `http`, not `https`: the local student app runs plain HTTP on port 5000, so
-an `https://localhost:5000` request hangs and the dashboard shows timeouts and
-blank history. After editing `capacitor.config.json`, run `npx cap sync android`
-and rebuild the APK in Android Studio. Change every value back before deploying.
-(Browser testing works without a rebuild; the APK only needs one when
-`server.url` or native plugin versions change.)
+Use `http`, not `https`: the local student app runs plain HTTP on port 5000.
+Run `student.py` on port 5000 and `admin.py` on port 5002. Browser testing does
+not need an Android rebuild. If you change `capacitor.config.json`, run
+`npx cap sync android`; restore its production URL before creating a release APK.
 
 ---
 
@@ -677,10 +692,10 @@ notification_dismissals  -- per-user, permanent dismissal of a scheduled push
 
 | Type | Correct | Incorrect | Unattempted |
 |------|---------|-----------|-------------|
-| MCQ | +marks | 0 | 0 |
-| MSQ | +marks only if ALL correct selected (no partial) | 0 | 0 |
-| INT | +marks if exact match or within range | 0 | 0 |
-| NUM | +marks if within tolerance (±0.1 default) or range | 0 | 0 |
+| MCQ | +marks | −negative marks | 0 |
+| MSQ | +marks only if ALL correct selected (no partial) | −negative marks | 0 |
+| INT | +marks if exact match or within range | −negative marks | 0 |
+| NUM | +marks if within tolerance (±0.1 default) or range | −negative marks | 0 |
 
 ---
 
@@ -785,10 +800,12 @@ Vary: Cookie
 | `/student/me` | GET | JWT/Session | Current user info |
 | `/student/active` | GET | JWT/Session | Active assessments |
 | `/student/questions/<aid>` | GET | JWT/Session | Fetch questions |
+| `/student/heartbeat` | POST | JWT/Session | Save in-progress responses and return remaining time |
 | `/student/submit` | POST | JWT/Session | Submit answers |
 | `/student/attempts` | GET | JWT/Session | Past attempts |
 | `/student/attempt_details/<aid>` | GET | JWT/Session | Detailed results |
 | `/student/register_device` | POST | JWT/Session | Register FCM token |
+| `/student/messages` | GET | JWT/Session | Student messages |
 | `/get_pending_notifications` | GET | JWT/Session | Unread notifications |
 | `/ack_notification` | POST | JWT/Session | Acknowledge notification |
 
@@ -799,7 +816,8 @@ Vary: Cookie
 | `/admin/login` | POST | None | Login |
 | `/admin/questions` | GET | JWT/Session | List question bank |
 | `/admin/upload_excel` | POST | JWT/Session | Import from Excel |
-| `/admin/add_question` | POST | JWT/Session | Add single question |
+| `/admin/create_question` | POST | JWT/Session | Add single question |
+| `/admin/update_question/<qid>` | PUT | JWT/Session | Edit a question |
 | `/admin/create_assessment` | POST | JWT/Session | Create assessment |
 | `/admin/assessments` | GET | JWT/Session | List assessments |
 | `/admin/attempts` | GET | JWT/Session | All submissions |

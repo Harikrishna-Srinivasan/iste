@@ -99,7 +99,8 @@
         .muted { color: var(--muted); }
         .badge { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
         .badge.green { background: #e8f5e9; color: var(--green); }
-        .badge.orange { background: #fff3e0; color: var(--orange); }
+        .badge.orange { background: #fff3e0; color: #c26a00; }
+        .badge.red { background: #fdecea; color: #d32f2f; }
         .badge.blue { background: #e3f2fd; color: var(--blue); }
         .badge.gray { background: #f2f4f7; color: #475467; }
         .detail-row td { background: #fbfcfe; }
@@ -108,12 +109,28 @@
         .analysis-list { display: grid; gap: 10px; margin-top: 12px; }
         .analysis-item { border: 1px solid var(--border); border-radius: 14px; padding: 12px; background: #fff; }
         .analysis-item.good { border-left: 5px solid var(--green); }
-        .analysis-item.bad { border-left: 5px solid var(--red); }
+        .analysis-item.wrong { border-left: 5px solid #ff9f0a; }
+        .analysis-item.bad { border-left: 5px solid #d32f2f; }
         .analysis-item.neutral { border-left: 5px solid #9e9e9e; }
         .analysis-head { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: center; }
         .analysis-q { margin-top: 8px; color: #344054; }
         .answers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
         .answers div { background: #f8fafc; border: 1px solid #edf0f5; border-radius: 12px; padding: 10px; }
+        .answers .ans-correct { background: #f0fdf4; border-color: #86efac; }
+        .answers .ans-wrong { background: #fff7ed; border-color: #fdba74; }
+        .answers .ans-negative { background: #fef2f2; border-color: #fca5a5; }
+        .answers .ans-unattended { background: #f8fafc; border-color: #e4e7ec; }
+        .answers .ans-correct .ans-val, .ans-state-correct { color: #1b8a35; font-weight: 700; }
+        .answers .ans-wrong .ans-val, .ans-state-wrong { color: #c26a00; font-weight: 700; }
+        .answers .ans-negative .ans-val, .ans-state-negative { color: #d32f2f; font-weight: 700; }
+        .answers .ans-unattended .ans-val, .ans-state-unattended { color: #86868b; font-weight: 600; }
+        .answers .ans-val-correct { color: #1b8a35; font-weight: 700; }
+        .opt-breakdown { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+        .opt-line { display: flex; gap: 6px; align-items: center; font-size: 12px; padding: 4px 8px; border-radius: 6px; color: #475467; }
+        .opt-line.opt-correct { background: #f0fdf4; color: #1b8a35; font-weight: 700; }
+        .opt-line.opt-correct-key { background: #f0fdf4; color: #1b8a35; }
+        .opt-line.opt-wrong { background: #fff7ed; color: #c26a00; font-weight: 700; }
+        .opt-line.opt-negative { background: #fef2f2; color: #d32f2f; font-weight: 700; }
         .hidden { display: none !important; }
         .small { font-size: 12px; }
         .q-list { display: flex; flex-direction: column; gap: 14px; margin-top: 10px; }
@@ -188,7 +205,7 @@
             <div style="display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-bottom: 12px;">
                 <input type="file" id="excel-file" accept=".xlsx,.xls,.csv" style="flex: 1;">
                 <button class="btn orange" onclick="uploadQuestions()">Import Questions</button>
-                <button id="preview-imported-btn" class="btn small" onclick="previewImportedQuestions()" style="background:var(--primary-blue);color:#fff;display:none;">👁 Preview Imported</button>
+                <button id="preview-imported-btn" class="btn small" onclick="previewImportedQuestions()" style="background:var(--primary-blue);color:#fff;display:none;">👁 Preview Assessment (0)</button>
                 <div id="upload-status" class="status-msg"></div>
             </div>
 
@@ -273,60 +290,82 @@
         </section>
 
         <section class="card full">
-            <h3>Add Question (with Image Support)</h3>
-            <div class="grid-2" style="margin-bottom:12px;">
-                <div>
-                    <label for="qe-type">Question Type</label>
-                    <select id="qe-type" onchange="toggleQEOptions(); updateQEPreview();">
-                        <option value="MCQ" selected>MCQ (Single Correct)</option>
-                        <option value="MSQ">MSQ (Multiple Correct)</option>
-                        <option value="INT">Integer</option>
-                        <option value="NUM">Numeric</option>
-                    </select>
-                </div>
-                <div class="grid-2" style="gap:8px;">
-                    <div><label for="qe-mark">Mark</label><input type="number" id="qe-mark" value="1" min="1" oninput="updateQEPreview()"></div>
-                    <div><label for="qe-neg">Negative Mark</label><input type="number" id="qe-neg" value="0" min="0" oninput="updateQEPreview()"></div>
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+                <h3 style="margin:0;">Question Bank</h3>
+                <div style="display:flex; gap:8px;">
+                    <button id="qe-tab-add" class="btn small green" onclick="switchQuestionTab('add')">+ Add Question</button>
+                    <button id="qe-tab-edit" class="btn small secondary" onclick="switchQuestionTab('edit')">✎ Edit Question</button>
                 </div>
             </div>
 
-            <div style="margin-bottom:12px;">
-                <label for="qe-question">Question Text</label>
-                <textarea id="qe-question" rows="3" placeholder="Type the question here..." style="width:100%;" oninput="updateQEPreview()"></textarea>
-            </div>
-            <div style="margin-bottom:12px;">
-                <label for="qe-question-img-input">Question Image (optional)</label>
-                <div id="qe-question-img-wrap" style="border:2px dashed var(--border);border-radius:8px;padding:16px;text-align:center;cursor:pointer;position:relative;" onclick="document.getElementById('qe-question-img-input').click()">
-                    <input type="file" id="qe-question-img-input" accept="image/*" style="display:none;" onchange="previewQEImage('question', this)">
-                    <div id="qe-question-img-placeholder">Click to upload image</div>
-                    <img id="qe-question-img-preview" style="max-width:100%;max-height:180px;border-radius:6px;display:none;">
-                    <button id="qe-question-img-remove" class="btn small orange" style="display:none;position:absolute;top:8px;right:8px;" onclick="event.stopPropagation();removeQEImage('question')">Remove</button>
+            <div id="qe-edit-tab" style="display:none; margin-top:16px;">
+                <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:12px;">
+                    <input type="text" id="qe-search" placeholder="Search by ID or text" style="max-width:240px;" onkeydown="if(event.key==='Enter')loadQuestionsForEdit()">
+                    <button class="btn small orange" onclick="loadQuestionsForEdit()">Load Questions</button>
+                    <span id="qe-edit-status" class="status-msg"></span>
                 </div>
+                <div id="qe-question-list" class="table-wrap" style="max-height:240px; overflow-y:auto;"></div>
             </div>
 
-            <div id="qe-options-section">
-                <div id="qe-options-list"></div>
-                <button class="btn small secondary" onclick="addQEOption()" style="margin-top:8px;">+ Add Option</button>
-            </div>
-
-            <div id="qe-answer-section" style="margin-top:12px;"></div>
-
-            <div style="margin-top:16px;">
-                <span style="font-weight:bold; cursor:pointer; color:var(--primary-blue);" onclick="document.getElementById('qe-preview-box').style.display = document.getElementById('qe-preview-box').style.display === 'none' ? '' : 'none'">👁 Preview (student view)</span>
-                <div id="qe-preview-box" style="display:none; background:#fff; border:1px solid var(--border); border-radius:12px; padding:20px; margin-top:8px;">
-                    <div style="display:flex; justify-content:space-between; margin-bottom:15px; border-bottom:1px solid var(--border); padding-bottom:8px;">
-                        <span style="font-weight:bold; color:var(--primary-blue)">Question 1 / 1 (<span id="qe-preview-type">MCQ</span>)</span>
-                        <span style="font-size:12px; font-weight:bold; background:var(--iste-gray); padding:3px 8px; border-radius:4px;" id="qe-preview-marks">+1 / -0</span>
+            <div id="qe-form-wrap" style="margin-top:16px;">
+                <div id="qe-edit-banner" style="display:none; margin-bottom:12px; padding:10px 14px; border-radius:8px; background:#eef2ff; color:#3730a3; font-weight:bold;">
+                    Editing Question <span id="qe-edit-id"></span>
+                    <button class="btn small" onclick="cancelQuestionEdit()" style="margin-left:12px;">Cancel Edit</button>
+                </div>
+                <div class="grid-2" style="margin-bottom:12px;">
+                    <div>
+                        <label for="qe-type">Question Type</label>
+                        <select id="qe-type" onchange="toggleQEOptions(); updateQEPreview();">
+                            <option value="MCQ" selected>MCQ (Single Correct)</option>
+                            <option value="MSQ">MSQ (Multiple Correct)</option>
+                            <option value="INT">Integer</option>
+                            <option value="NUM">Numeric</option>
+                        </select>
                     </div>
-                    <h3 id="qe-preview-q" style="margin-bottom:10px;">—</h3>
-                    <img id="qe-preview-qimg" style="display:none; max-width:100%; max-height:200px; margin:10px 0; border-radius:8px;">
-                    <div id="qe-preview-opts"></div>
+                    <div class="grid-2" style="gap:8px;">
+                        <div><label for="qe-mark">Mark</label><input type="number" id="qe-mark" value="1" min="1" oninput="updateQEPreview()"></div>
+                        <div><label for="qe-neg">Negative Mark</label><input type="number" id="qe-neg" value="0" min="0" oninput="updateQEPreview()"></div>
+                    </div>
                 </div>
-            </div>
 
-            <div class="controls" style="margin-top:16px;">
-                <button class="btn green" onclick="submitNewQuestion()">Save Question</button>
-                <div id="qe-status" class="status-msg"></div>
+                <div style="margin-bottom:12px;">
+                    <label for="qe-question">Question Text</label>
+                    <textarea id="qe-question" rows="3" placeholder="Type the question here..." style="width:100%;" oninput="updateQEPreview()"></textarea>
+                </div>
+                <div style="margin-bottom:12px;">
+                    <label for="qe-question-img-input">Question Image (optional)</label>
+                    <div id="qe-question-img-wrap" style="border:2px dashed var(--border);border-radius:8px;padding:16px;text-align:center;cursor:pointer;position:relative;" onclick="document.getElementById('qe-question-img-input').click()">
+                        <input type="file" id="qe-question-img-input" accept="image/*" style="display:none;" onchange="previewQEImage('question', this)">
+                        <div id="qe-question-img-placeholder">Click to upload image</div>
+                        <img id="qe-question-img-preview" style="max-width:100%;max-height:180px;border-radius:6px;display:none;">
+                        <button id="qe-question-img-remove" class="btn small orange" style="display:none;position:absolute;top:8px;right:8px;" onclick="event.stopPropagation();removeQEImage('question')">Remove</button>
+                    </div>
+                </div>
+
+                <div id="qe-options-section">
+                    <div id="qe-options-list"></div>
+                    <button class="btn small secondary" onclick="addQEOption()" style="margin-top:8px;">+ Add Option</button>
+                </div>
+
+                <div id="qe-answer-section" style="margin-top:12px;"></div>
+
+                <div class="controls" style="margin-top:16px;">
+                    <button id="qe-save-btn" class="btn green" onclick="submitNewQuestion()">Save Question</button>
+                    <div id="qe-status" class="status-msg"></div>
+                </div>
+
+                <div style="margin-top:16px;">
+                    <span style="font-weight:bold; cursor:pointer; color:var(--primary-blue);" onclick="document.getElementById('qe-preview-box').style.display = document.getElementById('qe-preview-box').style.display === 'none' ? '' : 'none'">👁 Preview Question (student view)</span>
+                    <div id="qe-preview-box" style="display:none; background:#fff; border:1px solid var(--border); border-radius:12px; padding:20px; margin-top:8px;">
+                        <div style="display:flex; justify-content:space-between; margin-bottom:15px; border-bottom:1px solid var(--border); padding-bottom:8px;">
+                            <span style="font-weight:bold; color:var(--primary-blue)">Question 1 / 1 (<span id="qe-preview-type">MCQ</span>)</span>
+                            <span style="font-size:12px; font-weight:bold; background:var(--iste-gray); padding:3px 8px; border-radius:4px;" id="qe-preview-marks">+1 / -0</span>
+                        </div>
+                        <h3 id="qe-preview-q" style="margin-bottom:10px;">—</h3>
+                        <img id="qe-preview-qimg" style="display:none; max-width:100%; max-height:200px; margin:10px 0; border-radius:8px;">
+                        <div id="qe-preview-opts"></div>
+                    </div>
+                </div>
             </div>
         </section>
 
@@ -429,7 +468,19 @@
             el.textContent = '';
         }
 
+        // Never let a 500 HTML error page surface as "Unexpected token '<'".
+        async function readJson(res) {
+            try { return await res.json(); }
+            catch (e) { return { error: `Server error (HTTP ${res.status}). Please try again.` }; }
+        }
+
         let uploadedQuestionIds = [];
+
+        function updateAssignmentButtons() {
+            const n = uploadedQuestionIds.length;
+            const btn = document.getElementById('preview-imported-btn');
+            if (btn) { btn.textContent = `👁 Preview Assessment (${n})`; btn.style.display = n ? '' : 'none'; }
+        }
 
         const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 
@@ -695,7 +746,7 @@
             fd.append('file', file);
             try {
                 const res = await fetch('/admin/upload_image', { method: 'POST', body: fd });
-                const data = await res.json();
+                const data = await readJson(res);
                 if (!res.ok) throw new Error(data.error || 'Upload failed');
                 if (which === 'question') {
                     qeQuestionImageUrl = data.url;
@@ -726,12 +777,122 @@
             fd.append('file', file);
             try {
                 const res = await fetch('/admin/upload_image', { method: 'POST', body: fd });
-                const data = await res.json();
+                const data = await readJson(res);
                 if (!res.ok) throw new Error(data.error || 'Upload failed');
                 qeOptionImages[idx] = data.url;
                 renderQEOptions();
                 updateQEPreview();
             } catch (e) { alert('Image upload failed: ' + e.message); }
+        }
+
+        let editingQuestionId = null;
+        let questionsForEditCache = [];
+
+        function switchQuestionTab(tab) {
+            const isEdit = tab === 'edit';
+            document.getElementById('qe-tab-add').className = 'btn small ' + (isEdit ? 'secondary' : 'green');
+            document.getElementById('qe-tab-edit').className = 'btn small ' + (isEdit ? 'green' : 'secondary');
+            document.getElementById('qe-edit-tab').style.display = isEdit ? '' : 'none';
+            if (isEdit) {
+                if (!questionsForEditCache.length) loadQuestionsForEdit();
+            } else cancelQuestionEdit();
+        }
+
+        async function loadQuestionsForEdit() {
+            const statusEl = document.getElementById('qe-edit-status');
+            const q = document.getElementById('qe-search').value.trim();
+            showStatus(statusEl, 'Loading questions...', 'info');
+            try {
+                const res = await fetch(`/admin/questions?limit=200${q ? '&q=' + encodeURIComponent(q) : ''}`);
+                const data = await readJson(res);
+                if (!res.ok) throw new Error(data.error || 'Failed to load questions');
+                questionsForEditCache = data || [];
+                renderQuestionsForEdit();
+                showStatus(statusEl, `${questionsForEditCache.length} question(s) found.`, 'success');
+            } catch (e) { showStatus(statusEl, e.message, 'error'); }
+        }
+
+        function renderQuestionsForEdit() {
+            const box = document.getElementById('qe-question-list');
+            if (!questionsForEditCache.length) {
+                box.innerHTML = '<div class="muted" style="padding:14px;">No questions found.</div>';
+                return;
+            }
+            box.innerHTML = '<table><thead><tr><th>ID</th><th>Type</th><th>Question</th><th>Marks</th><th></th></tr></thead><tbody>'
+                + questionsForEditCache.map(q => `<tr>
+                    <td>${q.id}</td><td>${escapeHtml(q.type)}</td>
+                    <td>${escapeHtml((q.question || '(image only)').slice(0, 110))}</td>
+                    <td>+${q.mark ?? 1} / -${q.negative_mark ?? 0}</td>
+                    <td><button class="btn small" onclick="loadQuestionForEdit(${q.id})" style="background:var(--primary-blue);color:#fff;">Edit</button></td>
+                </tr>`).join('') + '</tbody></table>';
+        }
+
+        function loadQuestionForEdit(qid) {
+            const q = questionsForEditCache.find(x => x.id === qid);
+            if (!q) return;
+            const ans = q.answer || {};
+            editingQuestionId = qid;
+            document.getElementById('qe-type').value = q.type;
+            document.getElementById('qe-mark').value = q.mark ?? 1;
+            document.getElementById('qe-neg').value = q.negative_mark ?? 0;
+            document.getElementById('qe-question').value = q.question || '';
+            qeQuestionImageUrl = q.question_image || null;
+            if (qeQuestionImageUrl) {
+                const prev = document.getElementById('qe-question-img-preview');
+                prev.src = qeQuestionImageUrl; prev.style.display = 'block';
+                document.getElementById('qe-question-img-placeholder').style.display = 'none';
+                document.getElementById('qe-question-img-remove').style.display = 'block';
+            } else removeQEImage('question');
+            qeOptions = (ans.options || []).slice();
+            while (qeOptions.length < 2) qeOptions.push('');
+            qeOptionImages = q.option_images || {};
+            toggleQEOptions();
+
+            if (q.type === 'MCQ') {
+                const r = document.querySelector(`input[name="qe-correct"][value="${ans.correct_id ?? 0}"]`);
+                if (r) r.checked = true;
+            } else if (q.type === 'MSQ') {
+                (ans.correct_ids || []).forEach(i => {
+                    const c = document.querySelector(`input[name="qe-correct"][value="${i}"]`);
+                    if (c) c.checked = true;
+                });
+            } else if (q.type === 'INT') {
+                const el = document.getElementById('qe-int-answer');
+                if (el) el.value = ans.value ?? '';
+            } else if (q.type === 'NUM') {
+                const mode = document.querySelector(`input[name="qe-num-mode"][value="${ans.range ? 'range' : 'exact'}"]`);
+                if (mode) { mode.checked = true; toggleNUMMode(); }
+                if (ans.range) {
+                    document.getElementById('qe-num-from').value = ans.range[0] ?? '';
+                    document.getElementById('qe-num-to').value = ans.range[1] ?? '';
+                } else {
+                    document.getElementById('qe-num-answer').value = ans.value ?? '';
+                    document.getElementById('qe-num-tolerance').value = ans.tolerance ?? '';
+                }
+            }
+
+            document.getElementById('qe-edit-banner').style.display = '';
+            document.getElementById('qe-edit-id').textContent = qid;
+            document.getElementById('qe-save-btn').textContent = 'Save Changes';
+            updateQEPreview();
+            document.getElementById('qe-form-wrap').scrollIntoView({ behavior: 'smooth', block: 'start' });
+            showStatus(document.getElementById('qe-status'), `Loaded question ${qid}. Edit below and click Save Changes.`, 'info');
+        }
+
+        function cancelQuestionEdit() {
+            editingQuestionId = null;
+            document.getElementById('qe-type').value = 'MCQ';
+            document.getElementById('qe-mark').value = '1';
+            document.getElementById('qe-neg').value = '0';
+            document.getElementById('qe-question').value = '';
+            qeQuestionImageUrl = null;
+            qeOptions = ['', '', '', ''];
+            qeOptionImages = {};
+            removeQEImage('question');
+            toggleQEOptions();
+            document.getElementById('qe-edit-banner').style.display = 'none';
+            document.getElementById('qe-save-btn').textContent = 'Save Question';
+            updateQEPreview();
         }
 
         async function submitNewQuestion() {
@@ -743,6 +904,7 @@
             if (!question) return showStatus(statusEl, 'Question text is required.', 'error');
 
             const payload = { type: t, question, mark, negative_mark: neg, question_image: qeQuestionImageUrl };
+            let answer = {};
 
             if (t === 'MCQ' || t === 'MSQ') {
                 const filtered = qeOptions.map((o, i) => ({ text: o, idx: i })).filter(o => o.text.trim());
@@ -758,15 +920,18 @@
                     const oldIdx = parseInt(checkedVal);
                     const newIdx = filtered.findIndex(o => o.idx === oldIdx);
                     payload.correct_id = newIdx >= 0 ? newIdx : 0;
+                    answer = { options: payload.options, correct_id: payload.correct_id };
                 } else {
                     const checked = Array.from(document.querySelectorAll('input[name="qe-correct"]:checked')).map(c => parseInt(c.value));
                     payload.correct_ids = checked.map(oldIdx => filtered.findIndex(o => o.idx === oldIdx)).filter(i => i >= 0);
                     if (!payload.correct_ids.length) return showStatus(statusEl, 'Select at least one correct answer.', 'error');
+                    answer = { options: payload.options, correct_ids: payload.correct_ids };
                 }
             } else if (t === 'INT') {
                 const v = document.getElementById('qe-int-answer')?.value;
                 if (v === '' || v === undefined) return showStatus(statusEl, 'Enter the integer answer.', 'error');
                 payload.value = parseInt(v);
+                answer = { value: payload.value };
             } else if (t === 'NUM') {
                 const v = document.getElementById('qe-num-answer')?.value;
                 const tol = document.getElementById('qe-num-tolerance')?.value;
@@ -774,27 +939,44 @@
                 const to = document.getElementById('qe-num-to')?.value;
                 if (from !== '' && to !== '' && from !== undefined && to !== undefined) {
                     payload.range = [parseFloat(from), parseFloat(to)];
+                    answer = { range: payload.range };
                 } else if (v !== '' && v !== undefined) {
                     payload.value = parseFloat(v);
-                    if (tol) payload.tolerance = parseFloat(tol);
+                    answer = { value: payload.value };
+                    if (tol) { payload.tolerance = parseFloat(tol); answer.tolerance = payload.tolerance; }
                 } else {
                     return showStatus(statusEl, 'Enter the numeric answer.', 'error');
                 }
             }
 
-            showStatus(statusEl, 'Saving question...', 'info');
+            showStatus(statusEl, editingQuestionId ? 'Updating question...' : 'Saving question...', 'info');
             try {
-                const res = await fetch('/admin/create_question', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.error || 'Failed');
-                showStatus(statusEl, `Question saved (ID: ${data.id})`, 'success');
-                document.getElementById('qe-question').value = '';
-                qeQuestionImageUrl = null;
-                qeOptions = [];
-                qeOptionImages = {};
-                removeQEImage('question');
-                renderQEOptions();
-                renderQEAnswer();
+                if (editingQuestionId) {
+                    const res = await fetch(`/admin/update_question/${editingQuestionId}`, {
+                        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            question, mark, negative_mark: neg,
+                            question_image: qeQuestionImageUrl,
+                            option_images: payload.option_images || null,
+                            answer
+                        })
+                    });
+                    const data = await readJson(res);
+                    if (!res.ok) throw new Error(data.error || 'Failed');
+                    showStatus(statusEl, `Question ${editingQuestionId} updated.`, 'success');
+                    loadQuestionsForEdit();
+                } else {
+                    const res = await fetch('/admin/create_question', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+                    });
+                    const data = await readJson(res);
+                    if (!res.ok) throw new Error(data.error || 'Failed');
+                    const qid = data.id;
+                    if (!uploadedQuestionIds.includes(qid)) uploadedQuestionIds.push(qid);
+                    updateAssignmentButtons();
+                    showStatus(statusEl, `Question saved (ID: ${qid}) and added to current assignment — ${uploadedQuestionIds.length} question(s) ready. Publish Assessment when done, or use Preview Assessment.`, 'success');
+                    cancelQuestionEdit();
+                }
             } catch (e) { showStatus(statusEl, e.message, 'error'); }
         }
 
@@ -809,30 +991,30 @@
 
             try {
                 const res = await fetch('/admin/upload_excel', { method: 'POST', body: formData });
-                const data = await res.json();
+                const data = await readJson(res);
                 if (!res.ok) throw new Error(data.error || 'Import failed');
                 uploadedQuestionIds = data.ids || [];
                 document.getElementById('total_duration').value = uploadedQuestionIds.length || 30;
                 showStatus(statusEl, `Imported ${uploadedQuestionIds.length} questions. Duration set to ${uploadedQuestionIds.length} min.`, 'success');
-                document.getElementById('preview-imported-btn').style.display = uploadedQuestionIds.length ? '' : 'none';
+                updateAssignmentButtons();
             } catch (err) {
                 showStatus(statusEl, err.message || 'Network error.', 'error');
             }
         }
 
         async function previewImportedQuestions() {
-            if (!uploadedQuestionIds.length) return alert('No imported questions to preview.');
+            if (!uploadedQuestionIds.length) return alert('No questions in the current assignment yet. Import questions or use Save Question.');
             try {
                 const res = await fetch('/admin/questions_by_ids', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ ids: uploadedQuestionIds })
                 });
-                const questions = await res.json();
+                const questions = await readJson(res);
                 if (!res.ok) throw new Error(questions.error || 'Failed');
 
-                document.getElementById('preview-title').textContent = 'Imported Questions Preview';
-                document.getElementById('preview-meta').textContent = `${questions.length} questions imported`;
+                document.getElementById('preview-title').textContent = 'Current Assignment Preview';
+                document.getElementById('preview-meta').textContent = `${questions.length} question(s) in current assignment`;
 
                 const body = document.getElementById('preview-body');
                 body.innerHTML = questions.map((q, idx) => {
@@ -871,8 +1053,10 @@
             const seriesNo = document.getElementById('series_no').value.trim();
 
             if (!title) return showStatus(statusEl, 'Title is required.', 'error');
+            if (!seriesNo) return showStatus(statusEl, 'Series No. is required.', 'error');
+            if (!/^\d+$/.test(seriesNo) || parseInt(seriesNo, 10) < 1) return showStatus(statusEl, 'Series No. must be a positive number.', 'error');
             if (!startAt) return showStatus(statusEl, 'Start date and time are required.', 'error');
-            if (!uploadedQuestionIds.length) return showStatus(statusEl, 'Import questions first.', 'error');
+            if (!uploadedQuestionIds.length) return showStatus(statusEl, 'Import questions or save a question first.', 'error');
             if (endAt && endAt <= startAt) return showStatus(statusEl, 'Entry close time must be after start time.', 'error');
 
             const reminders = Array.from(document.querySelectorAll('input[name="rem"]:checked')).map(cb => cb.value);
@@ -884,7 +1068,7 @@
                 body: JSON.stringify({
                     title,
                     type: document.getElementById('ass_type').value,
-                    series_no: seriesNo ? parseInt(seriesNo, 10) : null,
+                    series_no: parseInt(seriesNo, 10),
                     duration: parseInt(document.getElementById('total_duration').value, 10) || uploadedQuestionIds.length,
                     start_at: startAt,
                     end_at: endAt || null,
@@ -892,7 +1076,7 @@
                     reminders
                 })
             })
-            .then(async res => ({ res, data: await res.json() }))
+            .then(async res => ({ res, data: await readJson(res) }))
             .then(({ res, data }) => {
                 if (!res.ok) throw new Error(data.error || 'Failed to publish');
                 showStatus(statusEl, 'Assessment published successfully.', 'success');
@@ -901,6 +1085,7 @@
                 document.getElementById('excel-file').value = '';
                 prefillStart();
                 uploadedQuestionIds = [];
+                updateAssignmentButtons();
                 document.getElementById('total_duration').value = '30';
                 fetchAssessmentsList();
             })
@@ -926,7 +1111,7 @@
             try {
                 const url = q ? `/admin/students?q=${encodeURIComponent(q)}` : '/admin/students';
                 const res = await fetch(url);
-                const data = await res.json();
+                const data = await readJson(res);
                 if (!res.ok) throw new Error(data.error || 'Failed to load students');
                 studentsData = data || [];
                 document.getElementById('download-students-btn').style.display = studentsData.length ? 'inline-flex' : 'none';
@@ -969,7 +1154,7 @@
             body.innerHTML = '<div class="muted">Loading test summaries...</div>';
             try {
                 const res = await fetch(`/admin/attempts?user_id=${uid}`);
-                const data = await res.json();
+                const data = await readJson(res);
                 if (!res.ok) throw new Error(data.error || 'Failed to load attempts');
                 studentAttemptsCache.set(uid, data || []);
                 body.innerHTML = renderStudentAttempts(uid, data || []);
@@ -1004,6 +1189,64 @@
             }).join('');
         }
 
+        // Shared rendering for student response analysis:
+        // green = correct, orange = wrong (no negative mark), red = wrong with negative mark, gray = unattended.
+        function renderAttemptAnalysis(data) {
+            return '<div class="qa-grid-2col">' + data.map((q, idx) => {
+                const score = Number(q.score || 0);
+                let sResp = q.student_response || {};
+                if (typeof sResp === 'string') try { sResp = JSON.parse(sResp); } catch { sResp = {}; }
+                const opts = q.correct_answer?.options || [];
+                const sIds = sResp.selected_ids || (sResp.selected_id !== undefined ? [sResp.selected_id] : []);
+                const cIds = q.correct_answer?.correct_ids || (q.correct_answer?.correct_id !== undefined ? [q.correct_answer.correct_id] : []);
+                let studentAns = 'Skipped', correctAns = '---';
+                if (q.type === 'MCQ' || q.type === 'MSQ') {
+                    if (sIds.length) studentAns = sIds.map(id => opts[id]).filter(Boolean).join(', ');
+                    correctAns = cIds.map(id => opts[id]).filter(Boolean).join(', ');
+                } else {
+                    if (sResp.value !== undefined && sResp.value !== '') studentAns = sResp.value;
+                    correctAns = q.correct_answer?.value !== undefined ? q.correct_answer.value : (q.correct_answer?.range ? `${q.correct_answer.range[0]} to ${q.correct_answer.range[1]}` : 'N/A');
+                }
+                const attempted = studentAns !== 'Skipped' && (
+                    (sResp.selected_id !== undefined && sResp.selected_id !== null)
+                    || (Array.isArray(sResp.selected_ids) && sResp.selected_ids.length > 0)
+                    || (sResp.value !== undefined && sResp.value !== '')
+                );
+                const st = score > 0 ? 'correct' : (score < 0 ? 'negative' : (attempted ? 'wrong' : 'unattended'));
+                const cardCls = st === 'correct' ? 'good' : st === 'negative' ? 'bad' : st === 'wrong' ? 'wrong' : 'neutral';
+                const badgeCls = st === 'correct' ? 'green' : st === 'negative' ? 'red' : st === 'wrong' ? 'orange' : 'gray';
+                const label = { correct: '✓ Correct', wrong: '✗ Wrong', negative: '✗ Wrong (−ve)', unattended: '— Unattended' }[st];
+
+                let optHtml = '';
+                if ((q.type === 'MCQ' || q.type === 'MSQ') && opts.length) {
+                    optHtml = '<div class="opt-breakdown">' + opts.map((o, oi) => {
+                        const isCorrect = cIds.includes(oi);
+                        const isSelected = sIds.includes(oi);
+                        let cls = '';
+                        if (isCorrect && isSelected) cls = 'opt-correct';
+                        else if (isCorrect) cls = 'opt-correct-key';
+                        else if (isSelected) cls = st === 'negative' ? 'opt-negative' : 'opt-wrong';
+                        const text = typeof o === 'object' ? (o.text || '') : o;
+                        const mark = isCorrect ? '✓ Correct' : (isSelected ? '✗' : '');
+                        return `<div class="opt-line ${cls}"><span>${String.fromCharCode(65 + oi)}.</span><span>${escapeHtml(text)}</span><span>${mark}</span></div>`;
+                    }).join('') + '</div>';
+                }
+                return `<div class="analysis-item ${cardCls}">
+                    <div class="analysis-head">
+                        <strong>Q${idx + 1} (${escapeHtml(q.type)})</strong>
+                        <div class="split"><span class="small ans-state-${st}">${label}</span>
+                        <div class="badge ${badgeCls}">${score > 0 ? '+' : ''}${escapeHtml(score)}</div></div>
+                    </div>
+                    <div class="analysis-q">${escapeHtml(q.question)}${q.question_image ? `<br><img src="${q.question_image}" style="max-width:100%;max-height:140px;margin-top:6px;border-radius:6px;">` : ''}</div>
+                    ${optHtml}
+                    <div class="answers">
+                        <div class="ans-box ans-${st}"><span class="small muted">Response</span><div class="ans-val">${escapeHtml(studentAns)}</div></div>
+                        <div><span class="small muted">Correct</span><div class="ans-val-correct">${escapeHtml(correctAns)}</div></div>
+                    </div>
+                </div>`;
+            }).join('') + '</div>';
+        }
+
         async function toggleAttemptQA(containerId, uid, aid) {
             const el = document.getElementById(containerId);
             if (!el) return;
@@ -1013,37 +1256,10 @@
             el.innerHTML = '<div class="muted">Loading question analysis...</div>';
             try {
                 const res = await fetch(`/admin/attempt_details/${uid}/${aid}`);
-                const data = await res.json();
+                const data = await readJson(res);
                 if (!res.ok) throw new Error(data.error || 'Failed');
                 if (!data.length) { el.innerHTML = '<div class="muted">No details.</div>'; return; }
-                el.innerHTML = '<div class="qa-grid-2col">' + data.map((q, idx) => {
-                    const score = Number(q.score || 0);
-                    const good = score > 0, bad = score < 0;
-                    let sResp = q.student_response || {};
-                    if (typeof sResp === 'string') try { sResp = JSON.parse(sResp); } catch { sResp = {}; }
-                    let studentAns = 'Skipped', correctAns = '---';
-                    if (q.type === 'MCQ' || q.type === 'MSQ') {
-                        const opts = q.correct_answer?.options || [];
-                        const sIds = sResp.selected_ids || (sResp.selected_id !== undefined ? [sResp.selected_id] : []);
-                        const cIds = q.correct_answer.correct_ids || [q.correct_answer.correct_id];
-                        if (sIds.length) studentAns = sIds.map(id => opts[id]).filter(Boolean).join(', ');
-                        correctAns = cIds.map(id => opts[id]).filter(Boolean).join(', ');
-                    } else {
-                        if (sResp.value !== undefined && sResp.value !== '') studentAns = sResp.value;
-                        correctAns = q.correct_answer?.value !== undefined ? q.correct_answer.value : (q.correct_answer?.range ? `${q.correct_answer.range[0]} to ${q.correct_answer.range[1]}` : 'N/A');
-                    }
-                    return `<div class="analysis-item ${good ? 'good' : bad ? 'bad' : 'neutral'}">
-                        <div class="analysis-head">
-                            <strong>Q${idx+1} (${escapeHtml(q.type)})</strong>
-                            <div class="badge ${good ? 'green' : bad ? 'orange' : 'gray'}">${score > 0 ? '+' : ''}${escapeHtml(score)}</div>
-                        </div>
-                        <div class="analysis-q">${escapeHtml(q.question)}</div>
-                        <div class="answers">
-                            <div><span class="small muted">You</span><div>${escapeHtml(studentAns)}</div></div>
-                            <div><span class="small muted">Correct</span><div>${escapeHtml(correctAns)}</div></div>
-                        </div>
-                    </div>`;
-                }).join('') + '</div>';
+                el.innerHTML = renderAttemptAnalysis(data);
             } catch (err) {
                 el.innerHTML = `<div class="muted" style="color:var(--red);">${escapeHtml(err.message)}</div>`;
             }
@@ -1178,7 +1394,7 @@
             panel.classList.remove('hidden');
             try {
                 const res = await fetch(`/admin/assessment/${aid}`);
-                const data = await res.json();
+                const data = await readJson(res);
                 if (!res.ok) throw new Error(data.error || 'Failed');
                 assessmentCache.set(aid, data);
                 panel.innerHTML = renderEditPanel(data);
@@ -1191,7 +1407,7 @@
             const container = document.getElementById('assessments-container');
             try {
                 const res = await fetch('/admin/assessments');
-                const data = await res.json();
+                const data = await readJson(res);
                 if (!res.ok) throw new Error(data.error || 'Failed to load assessments');
                 assessmentsListData = data || [];
                 const today = istNow();
@@ -1237,7 +1453,7 @@
             panel.classList.remove('hidden');
             try {
                 const res = await fetch(`/admin/assessment/${aid}`);
-                const data = await res.json();
+                const data = await readJson(res);
                 if (!res.ok) throw new Error(data.error || 'Failed');
                 assessmentCache.set(aid, data);
                 panel.innerHTML = renderStudentTable(data);
@@ -1310,38 +1526,10 @@
             td.innerHTML = '<div class="muted" style="padding:10px;">Loading question analysis...</div>';
             try {
                 const res = await fetch(`/admin/attempt_details/${uid}/${aid}`);
-                const data = await res.json();
+                const data = await readJson(res);
                 if (!res.ok) throw new Error(data.error || 'Failed');
                 if (!data.length) { td.innerHTML = '<div class="muted" style="padding:10px;">No details.</div>'; return; }
-                td.innerHTML = '<div class="qa-grid-2col">' + data.map((q, idx) => {
-                    const score = Number(q.score || 0);
-                    const good = score > 0;
-                    const bad = score < 0;
-                    let sResp = q.student_response || {};
-                    if (typeof sResp === 'string') try { sResp = JSON.parse(sResp); } catch { sResp = {}; }
-                    let studentAns = 'Skipped', correctAns = '---';
-                    if (q.type === 'MCQ' || q.type === 'MSQ') {
-                        const opts = q.correct_answer?.options || [];
-                        const sIds = sResp.selected_ids || (sResp.selected_id !== undefined ? [sResp.selected_id] : []);
-                        const cIds = q.correct_answer.correct_ids || [q.correct_answer.correct_id];
-                        if (sIds.length) studentAns = sIds.map(id => opts[id]).filter(Boolean).join(', ');
-                        correctAns = cIds.map(id => opts[id]).filter(Boolean).join(', ');
-                    } else {
-                        if (sResp.value !== undefined && sResp.value !== '') studentAns = sResp.value;
-                        correctAns = q.correct_answer?.value !== undefined ? q.correct_answer.value : (q.correct_answer?.range ? `${q.correct_answer.range[0]} to ${q.correct_answer.range[1]}` : 'N/A');
-                    }
-                    return `<div class="analysis-item ${good ? 'good' : bad ? 'bad' : 'neutral'}">
-                        <div class="analysis-head">
-                            <strong>Q${idx+1} (${escapeHtml(q.type)})</strong>
-                            <div class="badge ${good ? 'green' : bad ? 'orange' : 'gray'}">${score > 0 ? '+' : ''}${escapeHtml(score)}</div>
-                        </div>
-                        <div class="analysis-q">${escapeHtml(q.question)}${q.question_image ? `<br><img src="${q.question_image}" style="max-width:100%;max-height:140px;margin-top:6px;border-radius:6px;">` : ''}</div>
-                        <div class="answers">
-                            <div><span class="small muted">Response</span><div>${escapeHtml(studentAns)}</div></div>
-                            <div><span class="small muted">Correct</span><div>${escapeHtml(correctAns)}</div></div>
-                        </div>
-                    </div>`;
-                }).join('') + '</div>';
+                td.innerHTML = renderAttemptAnalysis(data);
             } catch (err) {
                 td.innerHTML = `<div class="muted" style="padding:10px;color:var(--red);">${escapeHtml(err.message)}</div>`;
             }
@@ -1370,7 +1558,7 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
                 });
-                const resp = await res.json();
+                const resp = await readJson(res);
                 if (!res.ok) throw new Error(resp.error || 'Failed to update assessment');
                 showStatus(statusEl, resp.message || 'Changes saved.', 'success');
                 assessmentCache.delete(aid);
@@ -1435,7 +1623,7 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ questions })
                 });
-                const resp = await res.json();
+                const resp = await readJson(res);
                 if (!res.ok) throw new Error(resp.error || 'Failed to save questions');
                 showStatus(statusEl, resp.message || 'Questions saved.', resp.status === 'no_changes' ? 'info' : 'success');
                 assessmentCache.delete(aid);
@@ -1450,7 +1638,7 @@
             if (!confirm('Delete this assessment?')) return;
             try {
                 const res = await fetch(`/admin/delete_assessment/${aid}`, { method: 'DELETE' });
-                const resp = await res.json();
+                const resp = await readJson(res);
                 if (!res.ok) throw new Error(resp.error || 'Failed to delete assessment');
                 showStatus(statusEl, 'Assessment deleted.', 'success');
                 assessmentCache.delete(aid);
@@ -1464,7 +1652,7 @@
             const statusEl = document.getElementById('assessments-status');
             try {
                 const res = await fetch(`/admin/export_assessment/${aid}`);
-                const data = await res.json();
+                const data = await readJson(res);
                 if (!res.ok) throw new Error(data.error || 'Export failed');
                 if (!data.length) {
                     showStatus(statusEl, 'No students have submitted this assessment yet.', 'error');
@@ -1510,7 +1698,7 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
                 });
-                const data = await res.json();
+                const data = await readJson(res);
                 if (!res.ok) throw new Error(data.error || 'Failed to queue message');
                 showStatus(statusEl, scheduleAt ? 'Message scheduled successfully.' : 'Message queued for delivery.', 'success');
                 document.getElementById('msg-title').value = '';
@@ -1610,7 +1798,7 @@
             for (const a of filtered) {
                 try {
                     const res = await fetch('/admin/export_assessment/' + a.id);
-                    const students = await res.json();
+                    const students = await readJson(res);
                     if (!res.ok || !students.length) continue;
                     for (const s of students) {
                         allRows.push({

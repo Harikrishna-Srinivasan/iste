@@ -418,6 +418,41 @@ def serve_upload(filename):
 
 
 # ---------- Question Create / Update ----------
+@app.route("/admin/questions", methods=["GET"])
+@admin_required
+def list_questions():
+    q = (request.args.get("q") or "").strip()
+    try:
+        limit = min(max(int(request.args.get("limit", 200)), 1), 500)
+    except (TypeError, ValueError):
+        limit = 200
+    conn = get_admin_conn()
+    cur = conn.cursor(cursor_factory=RealDictCursor)
+    try:
+        if q:
+            cur.execute(
+                "SELECT id, type, question, answer, mark, negative_mark, question_image, option_images "
+                "FROM questions WHERE CAST(id AS TEXT) LIKE %s OR LOWER(question) LIKE LOWER(%s) "
+                "ORDER BY id DESC LIMIT %s", (f"%{q}%", f"%{q}%", limit)
+            )
+        else:
+            cur.execute(
+                "SELECT id, type, question, answer, mark, negative_mark, question_image, option_images "
+                "FROM questions ORDER BY id DESC LIMIT %s", (limit,)
+            )
+        rows = cur.fetchall()
+    finally:
+        cur.close(); conn.close()
+    for row in rows:
+        if isinstance(row.get("answer"), str):
+            try: row["answer"] = json.loads(row["answer"])
+            except: pass
+        if isinstance(row.get("option_images"), str):
+            try: row["option_images"] = json.loads(row["option_images"])
+            except: pass
+    return jsonify(rows)
+
+
 @app.route("/admin/questions_by_ids", methods=["POST"])
 @admin_required
 def questions_by_ids():
@@ -828,11 +863,31 @@ def create_assessment():
     if not title:
         return jsonify({"error": "Title is required"}), 400
 
-    start_at = _parse_dt(data.get("start_at"))
+    series_no = data.get("series_no")
+    if series_no is None or str(series_no).strip() == "":
+        return jsonify({"error": "Series No. is required"}), 400
+    try:
+        series_no = int(series_no)
+    except (TypeError, ValueError):
+        return jsonify({"error": "Series No. must be a number"}), 400
+    if series_no < 1:
+        return jsonify({"error": "Series No. must be a positive number"}), 400
+
+    ass_type = data.get("type", "WEEK")
+    if ass_type not in ("WEEK", "DAY", "MOCK"):
+        return jsonify({"error": "Invalid assessment type"}), 400
+
+    try:
+        start_at = _parse_dt(data.get("start_at"))
+    except ValueError:
+        return jsonify({"error": "Invalid start date/time"}), 400
     if not start_at:
         return jsonify({"error": "Start time is required"}), 400
 
-    end_at = _parse_dt(data.get("end_at"))
+    try:
+        end_at = _parse_dt(data.get("end_at"))
+    except ValueError:
+        return jsonify({"error": "Invalid entry close date/time"}), 400
     if not end_at:
         end_at = start_at + timedelta(minutes=15)
 
@@ -844,7 +899,7 @@ def create_assessment():
         INSERT INTO assessments (series_no, title, type, start_at, end_at, reminders, total_duration)
         VALUES (%s, %s, %s, %s, %s, %s, %s)
         RETURNING id
-    """, (data.get("series_no"), title, data.get("type", "WEEK"), start_at.strftime("%Y-%m-%d %H:%M:%S"), end_at.strftime("%Y-%m-%d %H:%M:%S"), json.dumps(data.get("reminders", [])), duration))
+    """, (series_no, title, ass_type, start_at.strftime("%Y-%m-%d %H:%M:%S"), end_at.strftime("%Y-%m-%d %H:%M:%S"), json.dumps(data.get("reminders", [])), duration))
     aid = cur.fetchone()[0]
     for qid in q_ids:
         cur.execute("INSERT INTO assessment_questions (assessment_id, question_id) VALUES (%s, %s)", (aid, qid))
